@@ -1,0 +1,37 @@
+{
+  "model_name": "upper_mod",
+  "description": "Upper jaw surgical guide implant sleeve simulation with independent site parameters",
+  "sleeve_standard_spec": {
+    "inner_diameter": 2.3,
+    "outer_diameter": 4.0,
+    "height": 5.0,
+    "platform_offset": 3.0,
+    "housing_wall_thickness": 1.2,
+    "blend_radius": 0.8,
+    "has_stopper": true,
+    "stopper_inner_diameter": 2.0,
+    "stopper_height": 2.0
+  },
+  "implant_sites": [
+    {
+      "site_id": 1,
+      "platform_center": [-16.712, 15.517, 8.923],
+      "insertion_vector": [0.0, 0.05, -1.0],
+      "platform_offset": 1.5,
+      "has_stopper": true,
+      "stopper_inner_diameter": 2.0,
+      "stopper_height": 2.0,
+      "status": "planned"
+    },
+    {
+      "site_id": 2,
+      "platform_center": [-22.798, -1.267, 10.380],
+      "insertion_vector": [0.0, 0.1, -1.0],
+      "platform_offset": 3.0,
+      "has_stopper": true,
+      "stopper_inner_diameter": 2.0,
+      "stopper_height": 2.5,
+      "status": "planned"
+    }
+  ]
+}
