@@ -150,22 +150,32 @@ class MacroBackboneSDFEngine:
 
         return np.array(buccal_points), np.array(lingual_points), surface_occ_loops, surface_terminal_loops
 
+    @staticmethod
+    def _smin_poly(sdf_a, sdf_b, k=0.8):
+        """C1 連續多項式平滑聯集，消除連接臂與套筒交界處之銳角應力集中"""
+        k_f32 = np.float32(k)
+        h = np.maximum(k_f32 - np.abs(sdf_a - sdf_b), np.float32(0.0)) / k_f32
+        return np.minimum(sdf_a, sdf_b) - h * h * k_f32 * np.float32(0.25)
+
     def compute_backbone_sdf(self, sites, global_spec):
         log("正在提取 AI 分牙點雲的真實骨架路徑與防穿透套筒表面連接點...")
         b_pts, l_pts, occ_loops, term_loops = self.extract_skeletons()
         
-        all_segments = []
-        buccal_spline = pv.Spline(b_pts, n_points=150)
-        lingual_spline = pv.Spline(l_pts, n_points=100)
+        # 1. 主幹保留頰側與舌側核心大動脈 (高密度採樣)
+        buccal_spline = pv.Spline(b_pts, n_points=1500)
+        lingual_spline = pv.Spline(l_pts, n_points=1200)
+        backbone_segments = [buccal_spline.points, lingual_spline.points]
         
-        all_segments.append(buccal_spline.points)
-        all_segments.append(lingual_spline.points)
+        # 2. 跨咬合面橫樑與末端迴路歸入分支桁架 (Struts)，享有 smin 平滑導圓角
+        strut_segments = []
         for loop in occ_loops:
-            all_segments.append(pv.Spline(loop, n_points=30).points)
+            strut_segments.append(pv.Spline(loop, n_points=250).points)
         for t_loop in term_loops:
-            all_segments.append(pv.Spline(t_loop, n_points=30).points)
+            strut_segments.append(pv.Spline(t_loop, n_points=250).points)
             
         all_sleeve_centers = []
+        spread_offset = 60  # 放大張開距離，使頰側 V 型雙分支清晰可見
+        
         for site in sites:
             pt = np.array(site["platform_center"], dtype=float)
             vec = np.array(site["insertion_vector"], dtype=float)
@@ -176,37 +186,50 @@ class MacroBackboneSDFEngine:
             offset = spec.get("platform_offset", 3.0)
             height = spec.get("height", 5.0)
             outer_d = spec.get("outer_diameter", 4.0)
-            radius_outer = (outer_d / 2.0) + 0.1
+            radius_outer = (outer_d / 2.0) - 0.2
             
             sleeve_actual_center = pt + vec * (offset + height / 2.0)
             all_sleeve_centers.append(sleeve_actual_center)
             
             b_idx = buccal_spline.find_closest_point(sleeve_actual_center)
-            b_pt = buccal_spline.points[b_idx]
             l_idx = lingual_spline.find_closest_point(sleeve_actual_center)
-            l_pt = lingual_spline.points[l_idx]
             
-            dir_to_b = b_pt - sleeve_actual_center
-            norm_b = np.linalg.norm(dir_to_b)
-            if norm_b > 1e-6:
-                dir_to_b /= norm_b
-            sleeve_surface_b = sleeve_actual_center + dir_to_b * radius_outer
+            # 頰側空間大：配置 V 型雙分支（近心與遠心展開 ±120 點距）以抵抗側向扭力
+            b_indices = [
+                max(0, b_idx - spread_offset),
+                min(len(buccal_spline.points) - 1, b_idx + spread_offset)
+            ]
+            # 舌側空間窄：配置單分支以避免口底干涉
+            l_indices = [l_idx]
             
-            dir_to_l = l_pt - sleeve_actual_center
-            norm_l = np.linalg.norm(dir_to_l)
-            if norm_l > 1e-6:
-                dir_to_l /= norm_l
-            sleeve_surface_l = sleeve_actual_center + dir_to_l * radius_outer
+            for idx in b_indices:
+                b_pt = buccal_spline.points[idx]
+                dir_to_b = b_pt - sleeve_actual_center
+                dir_radial = dir_to_b - np.dot(dir_to_b, vec) * vec
+                norm_b = np.linalg.norm(dir_radial)
+                if norm_b > 1e-6:
+                    dir_radial /= norm_b
+                sleeve_surface_b = sleeve_actual_center + dir_radial * radius_outer
+                strut_segments.append(pv.Spline(np.array([sleeve_surface_b, b_pt]), n_points=200).points)
+                
+            for idx in l_indices:
+                l_pt = lingual_spline.points[idx]
+                dir_to_l = l_pt - sleeve_actual_center
+                dir_radial = dir_to_l - np.dot(dir_to_l, vec) * vec
+                norm_l = np.linalg.norm(dir_radial)
+                if norm_l > 1e-6:
+                    dir_radial /= norm_l
+                sleeve_surface_l = sleeve_actual_center + dir_radial * radius_outer
+                strut_segments.append(pv.Spline(np.array([sleeve_surface_l, l_pt]), n_points=200).points)
             
-            all_segments.append(pv.Spline(np.array([sleeve_surface_b, b_pt]), n_points=20).points)
-            all_segments.append(pv.Spline(np.array([sleeve_surface_l, l_pt]), n_points=20).points)
-            
-        combined_pts = np.vstack(all_segments)
+        combined_backbone_pts = np.vstack(backbone_segments).astype(np.float32)
+        combined_strut_pts = np.vstack(strut_segments).astype(np.float32) if len(strut_segments) > 0 else None
         
-        # 確保 Voxel 範圍完整包覆骨架與所有套筒
-        all_bounds_pts = np.vstack([combined_pts, np.array(all_sleeve_centers)]) if len(all_sleeve_centers) > 0 else combined_pts
-        min_b = np.min(all_bounds_pts, axis=0) - 15.0
-        max_b = np.max(all_bounds_pts, axis=0) + 15.0
+        # 3. 建立邊界與 Voxel Grid (保持 4.5mm 窄帶優化)
+        all_bounds_pts = np.vstack([combined_backbone_pts, np.array(all_sleeve_centers, dtype=np.float32)]) if len(all_sleeve_centers) > 0 else combined_backbone_pts
+        pad = 4.5
+        min_b = np.min(all_bounds_pts, axis=0) - pad
+        max_b = np.max(all_bounds_pts, axis=0) + pad
         
         nx = int(np.ceil((max_b[0] - min_b[0]) / self.voxel_size))
         ny = int(np.ceil((max_b[1] - min_b[1]) / self.voxel_size))
@@ -214,67 +237,71 @@ class MacroBackboneSDFEngine:
         
         log(f"正在建構全局一體成型純數學 SDF 空間格子 (Voxel Grid: {nx} x {ny} x {nz})...")
         
-        x = np.linspace(min_b[0], max_b[0], nx)
-        y = np.linspace(min_b[1], max_b[1], ny)
-        z = np.linspace(min_b[2], max_b[2], nz)
+        x = np.linspace(min_b[0], max_b[0], nx, dtype=np.float32)
+        y = np.linspace(min_b[1], max_b[1], ny, dtype=np.float32)
+        z = np.linspace(min_b[2], max_b[2], nz, dtype=np.float32)
         xv, yv, zv = np.meshgrid(x, y, z, indexing='ij')
         grid_pts = np.column_stack([xv.ravel(), yv.ravel(), zv.ravel()])
         
-        # 1. 骨架與連接臂的基礎 SDF
-        skeleton_kdtree = KDTree(combined_pts)
-        distances, _ = skeleton_kdtree.query(grid_pts)
-        radius = 0.75
-        global_sdf = (distances - radius).reshape((nx, ny, nz))
+        # 4. 骨架基礎 SDF 與連接臂 smin 平滑聯集
+        radius = np.float32(0.75)
+        skeleton_kdtree = KDTree(combined_backbone_pts)
+        distances, _ = skeleton_kdtree.query(grid_pts, workers=-1)
+        global_sdf = (distances.astype(np.float32) - radius).reshape((nx, ny, nz))
         
-        # 2. 直接以解析幾何方式計算每個套筒的 SDF，並在陣列中做 np.minimum 聯集
+        if combined_strut_pts is not None:
+            strut_kdtree = KDTree(combined_strut_pts)
+            strut_dists, _ = strut_kdtree.query(grid_pts, workers=-1)
+            strut_sdf = (strut_dists.astype(np.float32) - radius).reshape((nx, ny, nz))
+            global_sdf = self._smin_poly(global_sdf, strut_sdf, k=0.6)
+        
+        # 5. 套筒實體 smin 聯集與階梯內孔差集 (保護止檔階)
         for site in sites:
-            pt = np.array(site["platform_center"], dtype=float)
-            vec = np.array(site["insertion_vector"], dtype=float)
-            vec = vec / (np.linalg.norm(vec) + 1e-6)
+            pt = np.array(site["platform_center"], dtype=np.float32)
+            vec = np.array(site["insertion_vector"], dtype=np.float32)
+            vec = vec / (np.linalg.norm(vec) + np.float32(1e-6))
             
             spec = global_spec.copy()
             spec.update(site)
-            offset = spec.get("platform_offset", 3.0)
-            height = spec.get("height", 5.0)
-            outer_d = spec.get("outer_diameter", 4.0)
-            inner_d = spec.get("inner_diameter", 2.3)
+            offset = np.float32(spec.get("platform_offset", 3.0))
+            height = np.float32(spec.get("height", 5.0))
+            outer_d = np.float32(spec.get("outer_diameter", 4.0))
+            inner_d = np.float32(spec.get("inner_diameter", 2.3))
             has_stopper = spec.get("has_stopper", True)
-            stopper_inner_d = spec.get("stopper_inner_diameter", 2.0) if has_stopper else inner_d
-            stopper_h = spec.get("stopper_height", 2.0)
+            stopper_inner_d = np.float32(spec.get("stopper_inner_diameter", 2.0)) if has_stopper else inner_d
+            stopper_h = np.float32(spec.get("stopper_height", 2.0))
             
-            sleeve_actual_center = pt + vec * (offset + height / 2.0)
+            sleeve_actual_center = pt + vec * (offset + height / np.float32(2.0))
             local_pts = grid_pts - sleeve_actual_center
             
-            # 將空間點投影到以植牙向量為主的局部座標系
-            # 利用點積計算沿著插植向量的高度軸 (h_coord) 與垂直半徑軸 (r_coord)
             h_coords = np.dot(local_pts, vec)
             proj_vectors = local_pts - np.outer(h_coords, vec)
-            r_coords = np.linalg.norm(proj_vectors, axis=1)
+            r_coords = np.linalg.norm(proj_vectors, axis=1).astype(np.float32)
             
-            half_h = height / 2.0
-            radius_1 = outer_d / 2.0
-            radius_upper = inner_d / 2.0
-            radius_lower = stopper_inner_d / 2.0
+            half_h = height / np.float32(2.0)
+            radius_1 = outer_d / np.float32(2.0)
+            radius_upper = inner_d / np.float32(2.0)
+            radius_lower = stopper_inner_d / np.float32(2.0)
             upper_bottom_limit = -half_h + stopper_h
             
-            # 圓柱本體 SDF
-            sdf_body = np.maximum(r_coords - radius_1, np.maximum(h_coords - half_h, -h_coords - half_h))
+            sdf_body = np.maximum(r_coords - radius_1, np.maximum(h_coords - half_h, -h_coords - half_h)).reshape((nx, ny, nz))
             
-            # 內部通道孔洞 SDF
-            sdf_hole_lower = np.maximum(r_coords - radius_lower, np.maximum(h_coords - (half_h + 0.1), -h_coords - (half_h + 0.1)))
-            sdf_hole_upper = np.maximum(r_coords - radius_upper, np.maximum(h_coords - (half_h + 0.1), -(h_coords - upper_bottom_limit)))
+            sdf_hole_lower = np.maximum(r_coords - radius_lower, np.maximum(h_coords - (half_h + 0.5), -h_coords - (half_h + 0.5)))
+            sdf_hole_upper = np.maximum(r_coords - radius_upper, np.maximum(h_coords - (half_h + 0.5), -(h_coords - upper_bottom_limit)))
+            sdf_stepped_hole = np.minimum(sdf_hole_lower, sdf_hole_upper).reshape((nx, ny, nz))
             
-            sdf_sleeve = np.maximum(sdf_body, -np.minimum(sdf_hole_lower, sdf_hole_upper))
-            sleeve_field = sdf_sleeve.reshape((nx, ny, nz))
-            
-            # 核心純數學聯集 (Union)
-            global_sdf = np.minimum(global_sdf, sleeve_field)
+            global_sdf = self._smin_poly(global_sdf, sdf_body, k=0.8)
+            global_sdf = np.maximum(global_sdf, -sdf_stepped_hole)
             
         log("正在透過 Marching Cubes 萃取一體成型 SDF 等值面網格...")
         grid = pv.ImageData()
         grid.dimensions = np.array([nx, ny, nz])
         grid.origin = min_b
-        grid.spacing = [self.voxel_size, self.voxel_size, self.voxel_size]
+        grid.spacing = [
+            float((max_b[0] - min_b[0]) / max(nx - 1, 1)),
+            float((max_b[1] - min_b[1]) / max(ny - 1, 1)),
+            float((max_b[2] - min_b[2]) / max(nz - 1, 1))
+        ]
         grid.point_data["values"] = global_sdf.ravel(order='F')
         
         contour = grid.contour([0.0], scalars="values", method='marching_cubes')
