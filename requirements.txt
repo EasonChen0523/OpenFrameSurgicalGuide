@@ -1,0 +1,12 @@
+# Python >=3.12.
+# PyPI constraints checked 2026-11-18:
+#   scipy 1.18.1 requires numpy>=2.0,<2.8
+#   pyvista 0.49.2 requires vtk>=9.3.1,<9.8.0, excluding vtk 9.4.0 and 9.4.1
+#   scikit-image 0.26.0 requires numpy>=1.24 and scipy>=1.11.4
+# Installed together and imported on Python 3.12.3, linux x86_64.
+# The guide generator and plotter.show() were not run.
+numpy==2.5.5
+scipy==1.18.1
+pyvista==0.49.2
+scikit-image==0.26.0
+vtk==9.7.2
