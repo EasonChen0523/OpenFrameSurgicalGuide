@@ -10,6 +10,10 @@ def log(msg):
     t = time.strftime("%H:%M:%S", time.localtime())
     print(f"[{t}] {msg}", flush=True)
 
+def require_input_file(path, role, hint):
+    if not os.path.isfile(path):
+        raise SystemExit(f"錯誤：找不到{role}: {path}\n{hint}")
+
 class MacroBackboneSDFEngine:
     """
     基於 AI 分牙點雲的真實骨架路徑提取引擎（自動整合套筒連接路徑）
@@ -373,17 +377,25 @@ def build_sdf_sleeve_grid(center, vector, spec, voxel_size=0.3, grid_range=15.0)
 
 
 def main(pts_path, json_path, stl_path):
+    require_input_file(pts_path, "點雲檔 (--pts)", "請在專案根目錄執行，或改傳存在的 --pts。")
+    require_input_file(
+        json_path,
+        "套筒參數檔 (--json)",
+        "缺少此檔時不會再略過套筒、以無植牙套筒的方式繼續。",
+    )
+    require_input_file(
+        stl_path,
+        "口掃網格 (--stl)",
+        "請改傳存在的 --stl。此檔只供視窗顯示，不會從導板減去。",
+    )
+
     log("=== 開始執行 Open Frame 一體成型 SDF 導板生成引擎 ===")
     
     log(f"載入套筒參數設定檔: {json_path}")
-    if os.path.exists(json_path):
-        with open(json_path, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-        global_spec = config["sleeve_standard_spec"]
-        sites = config["implant_sites"]
-    else:
-        global_spec = {"inner_diameter": 2.3, "outer_diameter": 4.0, "height": 5.0, "platform_offset": 3.0, "has_stopper": True}
-        sites = []
+    with open(json_path, 'r', encoding='utf-8') as f:
+        config = json.load(f)
+    global_spec = config["sleeve_standard_spec"]
+    sites = config["implant_sites"]
     
     backbone_engine = MacroBackboneSDFEngine(pts_path, voxel_size=0.3)
     integrated_guide_mesh = backbone_engine.compute_backbone_sdf(sites, global_spec)
@@ -412,9 +424,9 @@ def main(pts_path, json_path, stl_path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Open Frame Guide Connected SDF Engine")
-    parser.add_argument("--pts", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod.pts")
-    parser.add_argument("--json", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod_sleeve_params.json")
-    parser.add_argument("--stl", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod.stl")
+    parser.add_argument("--pts", type=str, default="data/upper_mod.pts")
+    parser.add_argument("--json", type=str, default="data/upper_mod_sleeve_params.json")
+    parser.add_argument("--stl", type=str, default="data/upper_mod.stl")
     args = parser.parse_args()
     
     main(args.pts, args.json, args.stl)
