@@ -10,3 +10,7 @@ scipy==1.18.1
 pyvista==0.49.2
 scikit-image==0.26.0
 vtk==9.7.2
+
+# Development / tests
+# pytest is only used by tests/. The guide and the block-out tool do not import it.
+# Install with: pip install pytest
