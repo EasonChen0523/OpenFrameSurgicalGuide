@@ -674,7 +674,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="data/upper_mod.pts",
         help="分牙點雲 x y z label。--insertion auto 時用來估計就位方向。",
     )
-    parser.add_argument("--voxel-size", type=float, default=0.3, help="體素邊長，毫米。預設 0.3。")
+    parser.add_argument(
+        "--method",
+        choices=("heightfield", "legacy"),
+        default="heightfield",
+        help="heightfield 用射線高度場與窄帶距離；legacy 是 0.3 mm 佔有體素加距離轉換。",
+    )
+    parser.add_argument("--voxel-size", type=float, default=0.3, help="legacy 的體素邊長，毫米。預設 0.3。")
+    parser.add_argument("--ray-spacing", type=float, default=0.1, help="heightfield 的射線間距，毫米。預設 0.1。")
+    parser.add_argument("--band", type=float, default=0.5, help="窄帶半寬，毫米。預設 0.5。")
+    parser.add_argument("--band-voxel", type=float, default=0.1, help="窄帶沿就位方向的取樣間距，毫米。預設 0.1。")
+    parser.add_argument("--smooth-iterations", type=int, default=5, help="高度場網格的 Taubin 次數。0 表示不平滑。")
+    parser.add_argument("--no-project-scan", action="store_true", help="不要把貼著口掃的頂點拉回表面。")
     parser.add_argument("--padding", type=float, default=2.0, help="網格在模型外圍的留白，毫米。")
     parser.add_argument(
         "--insertion",
@@ -724,6 +735,47 @@ def main(argv: list[str] | None = None) -> int:
                 labels = None
 
         log(f"就位方向 {_format_vec(insertion)}")
+        out_npz = args.out_npz
+        if not out_npz:
+            stem = os.path.splitext(os.path.basename(args.stl))[0]
+            out_npz = f"{stem}_blockout.npz"
+
+        if args.method == "heightfield":
+            from ScanBlockoutHeightfield import build_heightfield_mesh, save_heightfield_npz
+
+            block_mesh, payload, _, _, stats = build_heightfield_mesh(
+                mesh,
+                insertion,
+                ray_spacing=args.ray_spacing,
+                band_mm=args.band,
+                band_voxel=args.band_voxel,
+                padding=min(args.padding, 1.0),
+                blockout_gap=args.blockout_gap,
+                smooth_iterations=args.smooth_iterations,
+                project_to_scan=not args.no_project_scan,
+            )
+            save_heightfield_npz(out_npz, payload, blockout_gap=args.blockout_gap)
+            log(f"已寫入 {out_npz}（values 是二維高度圖，沒打中為 nan）")
+            log(
+                f"stored_voxels {stats['stored_voxels']}  vertices {stats['vertices']}  "
+                f"faces {stats['faces']}  runtime_s {stats['runtime_s']:.2f}  "
+                f"peak_rss_mb {stats['peak_rss_mb']:.0f}"
+            )
+            log(
+                f"insertion_xyz: {payload['insertion'][0]:.8f} "
+                f"{payload['insertion'][1]:.8f} {payload['insertion'][2]:.8f}"
+            )
+            if args.out_stl:
+                block_mesh.save(args.out_stl)
+                log(f"已寫入 {args.out_stl}")
+            if args.views:
+                log("heightfield 不產生舊法的體素剖面。表面請看 --out-stl。")
+            if args.show:
+                plotter = pv.Plotter()
+                plotter.add_mesh(block_mesh, color="#c8c2b8", smooth_shading=True)
+                plotter.show()
+            return 0
+
         started = time.perf_counter()
         grid = compute_blockout(
             mesh,
@@ -741,10 +793,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         log(f"insertion_xyz: {grid.insertion[0]:.8f} {grid.insertion[1]:.8f} {grid.insertion[2]:.8f}")
 
-        out_npz = args.out_npz
-        if not out_npz:
-            stem = os.path.splitext(os.path.basename(args.stl))[0]
-            out_npz = f"{stem}_blockout.npz"
         save_blockout_npz(out_npz, grid, blockout_gap=args.blockout_gap)
         log(f"已寫入 {out_npz}")
 

@@ -14,3 +14,7 @@ vtk==9.7.2
 # Development / tests
 # pytest is only used by tests/. The guide and the block-out tool do not import it.
 # Install with: pip install pytest
+#
+# Optional: a vectorized ray intersector makes --method heightfield faster.
+# Without it the same path uses a locator in batches.
+#   pip install trimesh embreex

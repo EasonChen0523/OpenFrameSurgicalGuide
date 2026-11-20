@@ -11,6 +11,7 @@ from skimage.measure import marching_cubes
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from ScanBlockoutHeightfield import cast_heightfield, evaluate_union_sdf  # noqa: E402
 from ScanUndercutBlockout import (  # noqa: E402
     blockout_to_mesh,
     compute_blockout,
@@ -275,3 +276,68 @@ def test_zero_insertion_exits(tmp_path, capsys):
     assert code == 1
     err = capsys.readouterr().err
     assert "長度" in err
+
+
+def test_heightfield_fills_mushroom_undercut_and_spares_the_box():
+    mushroom = make_mushroom()
+    height, u0, v0, spacing, axes = cast_heightfield(
+        mushroom.triangulate(), (0.0, 0.0, -1.0), ray_spacing=0.35, padding=0.4
+    )
+    under = evaluate_union_sdf([2.4, 0.0, 1.5], mushroom, height, u0, v0, spacing, axes)
+    outside = evaluate_union_sdf([4.6, 0.0, 1.5], mushroom, height, u0, v0, spacing, axes)
+    above = evaluate_union_sdf([0.0, 0.0, 10.6], mushroom, height, u0, v0, spacing, axes)
+    stem = evaluate_union_sdf([0.0, 0.0, 3.0], mushroom, height, u0, v0, spacing, axes)
+    assert under[0] < -0.3
+    assert outside[0] > 0.3
+    assert above[0] > 0.3
+    assert stem[0] < -0.3
+
+    box = pv.Box(bounds=(-3.0, 3.0, -3.0, 3.0, 0.0, 8.0)).triangulate()
+    height, u0, v0, spacing, axes = cast_heightfield(
+        box, (0.0, 0.0, -1.0), ray_spacing=0.4, padding=0.4
+    )
+    above_box = evaluate_union_sdf([0.0, 0.0, 8.4], box, height, u0, v0, spacing, axes)
+    inside = evaluate_union_sdf([0.0, 0.0, 4.0], box, height, u0, v0, spacing, axes)
+    lateral = evaluate_union_sdf([0.0, 4.2, 4.0], box, height, u0, v0, spacing, axes)
+    assert above_box[0] > 0.15
+    assert inside[0] < -0.3
+    assert lateral[0] > 0.3
+
+
+def test_heightfield_cli_writes_mesh(tmp_path):
+    sphere = pv.Sphere(radius=2.0, theta_resolution=24, phi_resolution=24)
+    stl_path = tmp_path / "sphere.stl"
+    sphere.save(stl_path)
+    out_npz = tmp_path / "out.npz"
+    out_stl = tmp_path / "out.stl"
+    code = main(
+        [
+            "--stl",
+            str(stl_path),
+            "--insertion",
+            "0",
+            "0",
+            "-1",
+            "--method",
+            "heightfield",
+            "--ray-spacing",
+            "0.4",
+            "--band-voxel",
+            "0.4",
+            "--band",
+            "0.8",
+            "--smooth-iterations",
+            "0",
+            "--no-project-scan",
+            "--out-npz",
+            str(out_npz),
+            "--out-stl",
+            str(out_stl),
+        ]
+    )
+    assert code == 0
+    assert out_npz.is_file() and out_stl.is_file()
+    stored = np.load(out_npz)
+    assert stored["values"].ndim == 2
+    assert stored["values_kind"].item() == "height"
+    assert np.allclose(stored["insertion"], [0.0, 0.0, -1.0], atol=1e-6)

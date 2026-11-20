@@ -75,7 +75,9 @@ python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion auto --pts d
 python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion 0 0 1 --out-npz upper_mod_blockout.npz
 ```
 
-`--blockout-gap` 預設 0，正值會把填補後的表面再往外偏移。`--show` 才開視窗；`--views 資料夾` 會在離屏畫三張比較圖。找不到 STL 時程式會說明缺哪個檔並以離開碼 1 結束。`--insertion auto` 但點雲不存在時也一樣。
+`--method heightfield`（預設）在就位方向上做平行射線，間距 `--ray-spacing`（預設 0.1 mm）。每個欄位只留迎向就位側的第一個交點，該高度的下游視為實心。表面上下 `--band`（預設 0.5 mm）的窄帶裡，距離取精確口掃距離與高度場距離的較小者，並用分塊略過離表面遠的區域。`--method legacy` 仍是原先的佔有體素加距離轉換，體素用 `--voxel-size`（預設 0.3 mm）。
+
+`--blockout-gap` 預設 0，正值會把填補後的表面再往外偏移。`--show` 才開視窗；`--views` 只對 legacy 畫剖面比較。找不到 STL 時程式會說明缺哪個檔並以離開碼 1 結束。`--insertion auto` 但點雲不存在時也一樣。
 
 輸出的 `.npz` 有 `values`（float32，內部為負）、`origin`、`spacing`、`axes`、`insertion`、`blockout_gap`。索引 `(i, j, k)` 的世界座標是 `origin + axes @ ((i, j, k) * spacing)`，`axes` 第三欄就是就位方向。
 
