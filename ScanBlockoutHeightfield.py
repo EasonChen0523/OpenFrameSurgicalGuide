@@ -14,6 +14,7 @@ import time
 
 import numpy as np
 import pyvista as pv
+from scipy import ndimage
 from skimage.measure import marching_cubes
 
 from ScanUndercutBlockout import insertion_frame, log
@@ -136,6 +137,41 @@ def cast_heightfield(mesh: pv.PolyData, insertion, ray_spacing: float = 0.1, pad
     return height, u0, v0, float(ray_spacing), axes
 
 
+def default_conservative_radius(ray_spacing: float) -> float:
+    """至少蓋住一個射線間距，再加半個欄位，避免牆面落在兩條射線中間時少填。"""
+    return float(ray_spacing) * 1.5
+
+
+def apply_conservative_height(
+    height: np.ndarray,
+    ray_spacing: float,
+    radius_mm: float = 0.0,
+    draft_deg: float = 0.0,
+) -> np.ndarray:
+    """在鄰域內取最靠就位入口的高度（較小的 w 代表填得更多）。
+
+    拔模角會讓鄰柱的高度再減掉 tan(角) * 距離，陰影壁因此往外斜。
+    半徑 0 且拔模角 0 時原樣返回。
+    """
+    if radius_mm < 0 or draft_deg < 0:
+        raise ValueError("保守半徑與拔模角不可為負。")
+    if radius_mm == 0.0 and draft_deg == 0.0:
+        return height
+    if radius_mm == 0.0:
+        radius_mm = max(ray_spacing, 1.0)
+    radius_px = int(np.ceil(radius_mm / ray_spacing))
+    offsets = np.arange(-radius_px, radius_px + 1)
+    yy, xx = np.meshgrid(offsets, offsets, indexing="ij")
+    dist = np.hypot(xx, yy) * float(ray_spacing)
+    footprint = dist <= radius_mm + 1e-9
+    structure = np.tan(np.deg2rad(draft_deg)) * dist
+    work = np.where(np.isfinite(height), height, 1.0e6)
+    eroded = ndimage.grey_erosion(work, footprint=footprint, structure=structure, mode="nearest")
+    eroded = eroded.astype(np.float64)
+    eroded[eroded > 1.0e5] = np.nan
+    return eroded
+
+
 def _bilinear(height: np.ndarray, u0: float, v0: float, spacing: float, u, v):
     fu = (np.asarray(u, dtype=np.float64) - u0) / spacing
     fv = (np.asarray(v, dtype=np.float64) - v0) / spacing
@@ -174,17 +210,17 @@ def evaluate_union_sdf(points, mesh, height, u0, v0, spacing, axes, gap: float =
     return np.minimum(scan_sdf, height_sdf)
 
 
-def _tile_volume(height, i0, i1, j0, j1, u0, v0, spacing, band, voxel, gap):
-    """一個區塊的窄帶距離。回傳 (volume, origin_uvw, spacing_uvw) 或 None。"""
+def _tile_volume(height, i0, i1, j0, j1, u0, v0, spacing, band, voxel, gap, global_w0):
+    """一個區塊的窄帶距離。w 座標對齊全域格線，相鄰區塊的接縫才會重合。"""
     h = height[i0:i1, j0:j1]
     if not np.any(np.isfinite(h)):
         return None
     h_min = float(np.nanmin(h))
     h_max = float(np.nanmax(h))
-    # 所有區塊共用同一組 w 座標，邊界上的三角形才會接起來。
-    w0 = np.floor((h_min - band) / voxel) * voxel
-    w1 = np.ceil((h_max + band) / voxel) * voxel
-    nw = int(round((w1 - w0) / voxel)) + 1
+    k0 = int(np.floor((h_min - band - global_w0) / voxel))
+    k1 = int(np.ceil((h_max + band - global_w0) / voxel))
+    w0 = global_w0 + k0 * voxel
+    nw = k1 - k0 + 1
     ni = i1 - i0
     nj = j1 - j0
     if ni < 2 or nj < 2 or nw < 2:
@@ -243,6 +279,27 @@ def _march_tile(volume, origin_uvw, spacing_uvw, axes, n_own_u, n_own_v):
     return pv.PolyData(world, packed)
 
 
+def _smooth_filled_only(block_mesh: pv.PolyData, scan: pv.PolyData, sign: float, iterations: int):
+    """只移動離口掃較遠的填補區頂點。接觸區先釘住，之後再投影回口掃。"""
+    if iterations <= 0 or block_mesh.n_points == 0:
+        return block_mesh
+    sdf = _implicit_distances(scan, np.asarray(block_mesh.points), sign)
+    contact = sdf < 0.2
+    saved = np.asarray(block_mesh.points)[contact].copy()
+    smoothed = block_mesh.smooth_taubin(
+        n_iter=int(iterations),
+        pass_band=0.5,
+        normalize_coordinates=True,
+        feature_smoothing=False,
+        boundary_smoothing=False,
+    )
+    points = np.asarray(smoothed.points).copy()
+    if points.shape[0] == sdf.shape[0]:
+        points[contact] = saved
+        smoothed.points = points
+    return smoothed
+
+
 def _project_near_scan(block_mesh: pv.PolyData, scan: pv.PolyData, sign: float, max_dist: float = 0.4):
     """非填補區、貼著口掃的頂點拉回口掃表面。離口掃遠的填補薄片不動。"""
     if block_mesh.n_points == 0:
@@ -255,7 +312,8 @@ def _project_near_scan(block_mesh: pv.PolyData, scan: pv.PolyData, sign: float, 
     probe_sdf = _implicit_distances(scan, probe, sign)
     if np.nanmean(probe_sdf - sdf[sample]) < 0.0:
         normals = -normals
-    mask = (sdf > -0.08) & (sdf < max_dist)
+    # 只修正幾乎已經貼在口掃上的頂點。再遠一點就是刻意多填的區域，不能拉回去。
+    mask = (sdf > -0.05) & (sdf < min(max_dist, 0.08))
     if not np.any(mask):
         return block_mesh
     points = np.asarray(block_mesh.points).copy()
@@ -272,19 +330,33 @@ def build_heightfield_mesh(
     band_voxel: float = 0.1,
     padding: float = 0.4,
     blockout_gap: float = 0.0,
-    smooth_iterations: int = 5,
+    draft_angle: float = 0.0,
+    conservative_radius: float | None = None,
+    smooth_fill_iterations: int = 0,
     project_to_scan: bool = True,
     tile: int = 48,
 ):
-    """射線高度場、窄帶聯集距離、marching cubes，以及可選的平滑與貼回。"""
+    """射線高度場、窄帶聯集距離、marching cubes。平滑只作用在填補區。"""
     if band_mm <= 0 or band_voxel <= 0:
         raise ValueError("窄帶寬度與體素必須是正數。")
+    if conservative_radius is None:
+        conservative_radius = default_conservative_radius(ray_spacing)
     if not _OPEN_VDB:
         log("窄帶用 numpy 分塊，不使用體素資料庫。")
     started = time.perf_counter()
     surface = mesh.triangulate()
     sign = _mesh_sign(surface)
-    height, u0, v0, spacing, axes = cast_heightfield(surface, insertion, ray_spacing, padding)
+    plain, u0, v0, spacing, axes = cast_heightfield(surface, insertion, ray_spacing, padding)
+    height = apply_conservative_height(plain, spacing, conservative_radius, draft_angle)
+    finite_h = height[np.isfinite(height)]
+    global_w0 = float(np.floor((finite_h.min() - band_mm) / band_voxel) * band_voxel) if len(finite_h) else 0.0
+    both = np.isfinite(plain) & np.isfinite(height)
+    extra = np.zeros(plain.shape, dtype=np.float64)
+    extra[both] = plain[both] - height[both]
+    log(
+        f"保守填補半徑 {conservative_radius:.3f} mm，拔模角 {draft_angle:.2f} 度，"
+        f"重疊欄最大多填 {float(extra.max()) if both.any() else 0.0:.3f} mm"
+    )
     nu, nv = height.shape
     pieces = []
     query_points = []
@@ -294,7 +366,9 @@ def build_heightfield_mesh(
         for j0 in range(0, nv - 1, tile):
             i1 = min(nu, i0 + tile + halo)
             j1 = min(nv, j0 + tile + halo)
-            built = _tile_volume(height, i0, i1, j0, j1, u0, v0, spacing, band_mm, band_voxel, blockout_gap)
+            built = _tile_volume(
+                height, i0, i1, j0, j1, u0, v0, spacing, band_mm, band_voxel, blockout_gap, global_w0
+            )
             if built is None:
                 continue
             volume, local, index, sdf_h, origin_uvw, spacing_uvw = built
@@ -325,14 +399,7 @@ def build_heightfield_mesh(
     if not pieces:
         raise ValueError("高度場沒有產生表面。")
     block_mesh = pieces[0] if len(pieces) == 1 else pv.merge(pieces, merge_points=True)
-    if smooth_iterations > 0 and block_mesh.n_points > 0:
-        block_mesh = block_mesh.smooth_taubin(
-            n_iter=int(smooth_iterations),
-            pass_band=0.5,
-            normalize_coordinates=True,
-            feature_smoothing=False,
-            boundary_smoothing=True,
-        )
+    block_mesh = _smooth_filled_only(block_mesh, surface, sign, smooth_fill_iterations)
     if project_to_scan:
         block_mesh = _project_near_scan(block_mesh, surface, sign)
     elapsed = time.perf_counter() - started
@@ -348,6 +415,13 @@ def build_heightfield_mesh(
         "runtime_s": float(elapsed),
         "peak_rss_mb": float(peak_rss_mb()),
         "openvdb": bool(_OPEN_VDB),
+        "conservative_radius": float(conservative_radius),
+        "draft_angle": float(draft_angle),
+        "blockout_gap": float(blockout_gap),
+        "max_extra_height_mm": float(extra.max()) if np.any(both) else 0.0,
+        "mean_extra_height_mm": float(extra[both].mean()) if np.any(both) else 0.0,
+        "extra_volume_mm3": float(extra[both].sum() * spacing * spacing) if np.any(both) else 0.0,
+        "extra_column_area_mm2": float(np.count_nonzero(np.isfinite(height) & ~np.isfinite(plain)) * spacing * spacing),
     }
     log(
         f"高度場完成：頂點 {stats['vertices']}，面 {stats['faces']}，"
@@ -367,6 +441,8 @@ def build_heightfield_mesh(
         "band_voxel": np.float64(band_voxel),
         "runtime_s": np.float64(elapsed),
         "values_kind": np.array("height"),
+        "conservative_radius": np.float64(conservative_radius),
+        "draft_angle": np.float64(draft_angle),
     }
     return block_mesh, payload, surface, sign, stats
 
@@ -388,4 +464,6 @@ def save_heightfield_npz(path: str, payload: dict, blockout_gap: float = 0.0) ->
         band_mm=payload["band_mm"],
         band_voxel=payload["band_voxel"],
         runtime_s=payload["runtime_s"],
+        conservative_radius=payload["conservative_radius"],
+        draft_angle=payload["draft_angle"],
     )

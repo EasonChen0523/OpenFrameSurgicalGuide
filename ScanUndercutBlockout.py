@@ -684,7 +684,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ray-spacing", type=float, default=0.1, help="heightfield 的射線間距，毫米。預設 0.1。")
     parser.add_argument("--band", type=float, default=0.5, help="窄帶半寬，毫米。預設 0.5。")
     parser.add_argument("--band-voxel", type=float, default=0.1, help="窄帶沿就位方向的取樣間距，毫米。預設 0.1。")
-    parser.add_argument("--smooth-iterations", type=int, default=5, help="高度場網格的 Taubin 次數。0 表示不平滑。")
+    parser.add_argument(
+        "--conservative-radius",
+        type=float,
+        default=None,
+        help="鄰域內取最靠入口的高度，毫米。預設 1.5 倍射線間距。0 關閉。",
+    )
+    parser.add_argument("--draft-angle", type=float, default=0.0, help="陰影壁拔模角，度。預設 0。")
+    parser.add_argument(
+        "--smooth-fill",
+        type=int,
+        default=0,
+        help="只平滑填補區的 Taubin 次數。接觸區保持投影到口掃。預設 0。",
+    )
+    parser.add_argument("--smooth-iterations", type=int, default=0, help="與 --smooth-fill 相同，0 表示不平滑。")
     parser.add_argument("--no-project-scan", action="store_true", help="不要把貼著口掃的頂點拉回表面。")
     parser.add_argument("--padding", type=float, default=2.0, help="網格在模型外圍的留白，毫米。")
     parser.add_argument(
@@ -743,6 +756,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.method == "heightfield":
             from ScanBlockoutHeightfield import build_heightfield_mesh, save_heightfield_npz
 
+            smooth_fill = args.smooth_fill if args.smooth_fill else args.smooth_iterations
             block_mesh, payload, _, _, stats = build_heightfield_mesh(
                 mesh,
                 insertion,
@@ -751,7 +765,9 @@ def main(argv: list[str] | None = None) -> int:
                 band_voxel=args.band_voxel,
                 padding=min(args.padding, 1.0),
                 blockout_gap=args.blockout_gap,
-                smooth_iterations=args.smooth_iterations,
+                draft_angle=args.draft_angle,
+                conservative_radius=args.conservative_radius,
+                smooth_fill_iterations=smooth_fill,
                 project_to_scan=not args.no_project_scan,
             )
             save_heightfield_npz(out_npz, payload, blockout_gap=args.blockout_gap)

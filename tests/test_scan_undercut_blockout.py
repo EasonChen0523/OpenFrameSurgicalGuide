@@ -11,7 +11,13 @@ from skimage.measure import marching_cubes
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ScanBlockoutHeightfield import cast_heightfield, evaluate_union_sdf  # noqa: E402
+from ScanBlockoutHeightfield import (  # noqa: E402
+    _bilinear,
+    _ray_cast_first,
+    apply_conservative_height,
+    cast_heightfield,
+    evaluate_union_sdf,
+)
 from ScanUndercutBlockout import (  # noqa: E402
     blockout_to_mesh,
     compute_blockout,
@@ -341,3 +347,50 @@ def test_heightfield_cli_writes_mesh(tmp_path):
     assert stored["values"].ndim == 2
     assert stored["values_kind"].item() == "height"
     assert np.allclose(stored["insertion"], [0.0, 0.0, -1.0], atol=1e-6)
+
+
+def test_conservative_filter_spreads_the_upstream_height():
+    height = np.full((7, 7), 4.0)
+    height[3, 3] = 0.0
+    plain = apply_conservative_height(height, ray_spacing=1.0, radius_mm=0.0, draft_deg=0.0)
+    filled = apply_conservative_height(height, ray_spacing=1.0, radius_mm=1.5, draft_deg=0.0)
+    drafted = apply_conservative_height(height, ray_spacing=1.0, radius_mm=1.5, draft_deg=45.0)
+    assert plain[3, 4] == 4.0
+    assert filled[3, 4] == 0.0
+    assert filled[3, 3] == 0.0
+    assert drafted[3, 4] < filled[3, 4]
+    assert drafted[3, 3] == 0.0
+
+
+def test_gap_moves_the_seating_surface_outward():
+    box = pv.Box(bounds=(-2.0, 2.0, -2.0, 2.0, 0.0, 6.0)).triangulate()
+    height, u0, v0, spacing, axes = cast_heightfield(box, (0.0, 0.0, 1.0), ray_spacing=0.4, padding=0.3)
+    before = evaluate_union_sdf([0.0, 0.0, -0.2], box, height, u0, v0, spacing, axes, gap=0.0)
+    after = evaluate_union_sdf([0.0, 0.0, -0.2], box, height, u0, v0, spacing, axes, gap=0.5)
+    # 就位方向 +z，入口在較小的 z。間隙把表面往入口推，z=-0.2 會從外側變成內側。
+    assert before[0] > 0.05
+    assert after[0] < -0.05
+
+
+def test_plain_sampling_underfills_a_wall_between_rays():
+    plate = pv.Box(bounds=(-2.0, 0.55, -2.0, 2.0, 0.0, 4.0)).triangulate()
+    height, u0, v0, spacing, axes = cast_heightfield(plate, (0.0, 0.0, 1.0), ray_spacing=1.0, padding=0.0)
+    conservative = apply_conservative_height(height, spacing, radius_mm=1.5, draft_deg=0.0)
+    # 牆面在 x=0.55，射線間距 1 mm，落在兩條射線之間的欄位會被普通取樣漏掉。
+    xs = np.arange(-1.5, 1.4, 0.1)
+    origins = np.column_stack([xs, np.zeros_like(xs), np.full_like(xs, -1.0)])
+    hits, ids = _ray_cast_first(plate, origins, np.array([0.0, 0.0, 1.0]))
+    true_z = np.full(len(xs), np.nan)
+    if len(ids):
+        true_z[ids] = hits[:, 2]
+    local_u = origins @ axes[:, 0]
+    local_v = origins @ axes[:, 1]
+    plain_h = _bilinear(height, u0, v0, spacing, local_u, local_v)
+    cons_h = _bilinear(conservative, u0, v0, spacing, local_u, local_v)
+    # 框架的 w 就是 +z。少填 = 填補高度比真正的第一交點更下游。
+    hit = np.isfinite(true_z)
+    plain_violation = np.where(hit & np.isfinite(plain_h), plain_h - true_z, np.where(hit, 1.0, 0.0))
+    cons_violation = np.where(hit & np.isfinite(cons_h), cons_h - true_z, np.where(hit, 1.0, 0.0))
+    assert np.max(plain_violation) > 0.2
+    assert np.max(cons_violation) <= 1e-6
+    assert np.count_nonzero(cons_violation > 1e-6) == 0

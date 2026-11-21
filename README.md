@@ -75,7 +75,7 @@ python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion auto --pts d
 python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion 0 0 1 --out-npz upper_mod_blockout.npz
 ```
 
-`--method heightfield`（預設）在就位方向上做平行射線，間距 `--ray-spacing`（預設 0.1 mm）。每個欄位只留迎向就位側的第一個交點，該高度的下游視為實心。表面上下 `--band`（預設 0.5 mm）的窄帶裡，距離取精確口掃距離與高度場距離的較小者，並用分塊略過離表面遠的區域。`--method legacy` 仍是原先的佔有體素加距離轉換，體素用 `--voxel-size`（預設 0.3 mm）。
+`--method heightfield`（預設）在就位方向上做平行射線，間距 `--ray-spacing`（預設 0.1 mm）。每個欄位只留迎向就位側的第一個交點，該高度的下游視為實心。`--conservative-radius` 預設為 1.5 倍射線間距，會在鄰域裡改採最靠入口的高度，避免陡壁落在兩條射線中間時少填；設 0 就關閉。`--draft-angle` 預設 0，會讓這層鄰域再依距離往入口傾斜。表面上下 `--band`（預設 0.5 mm）的窄帶裡，距離取精確口掃距離與高度場距離的較小者。`--smooth-fill` 預設 0，只平滑填補區；接觸區仍投影回口掃。`--method legacy` 仍是原先的佔有體素加距離轉換，體素用 `--voxel-size`（預設 0.3 mm）。
 
 `--blockout-gap` 預設 0，正值會把填補後的表面再往外偏移。`--show` 才開視窗；`--views` 只對 legacy 畫剖面比較。找不到 STL 時程式會說明缺哪個檔並以離開碼 1 結束。`--insertion auto` 但點雲不存在時也一樣。
 
