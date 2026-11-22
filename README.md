@@ -22,6 +22,7 @@
 ## 專案結構簡介
 
 - `OpenFrameGuide_CompleteEngine.py`：核心導板生成引擎主程式（整合記憶體優化、`smin` 與 60 度非對稱三腳架邏輯）。
+- `ScanUndercutBlockout.py`：口掃的體素倒凹填補。只產出填補後的距離場，不修改導板。
 - `data/`：存放點雲資料 (`.pts`)、3D 牙模 (`.stl`) 及套筒參數設定檔 (`.json`)。
 
 ---
@@ -55,3 +56,41 @@ python OpenFrameGuide_CompleteEngine.py --pts data/upper_mod.pts --json data/upp
 ```
 
 這條指令只開啟 3D 互動視窗。口掃 STL 只以半透明模型顯示：這個入口不會從導板減去口掃，也不會寫出 STL。
+
+### 3. 口掃倒凹填補
+
+導板要沿著一條就位方向從咬合側套上牙齒。牙齒在這條方向上若先寬後窄，窄的那一側就是倒凹，導板會卡在寬的地方。`ScanUndercutBlockout.py` 把被擋住的區域填成實心，輸出填補後的體素有號距離。它不改導板骨架、支撐臂、套筒或 `smin`，也不從導板減去口掃。
+
+就位方向是導板套上牙齒時的移動方向。預設 `--insertion auto` 會讀分牙點雲（欄位 `x y z label`，`label` 為 `-1` 代表非牙冠）來估計：
+
+1. 對全部牙冠點做 PCA，取變異最小的方向當咬合平面法線的初值。
+2. 每顆牙沿這條軸取兩端極值。牙尖會落在同一張咬合平面上，所以平面擬合均方根較小的那一側視為牙尖。
+3. 就位方向指向牙尖的反側，也就是從咬合側套進牙齒。若牙尖兩側幾乎一樣平，而且 `label` 為 `-1` 的點沿法線離牙冠超過 1 mm，就改由那些點決定組織側。兩邊都不明顯時，才用檔名裡的 `upper` / `lower`（或 `mandible`）決定正負：上顎咬合側在較小的 z，下顎在較大的 z。
+4. 取每顆牙最靠咬合側約 0.8 mm 的點再擬合一次平面，並重複一次。
+
+也可以直接給向量，而且不必與座標軸平行：
+
+```powershell
+python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion auto --pts data/upper_mod.pts --voxel-size 0.3 --padding 2 --out-npz upper_mod_blockout.npz --out-stl upper_mod_blockout.stl
+python ScanUndercutBlockout.py --stl data/upper_mod.stl --insertion 0 0 1 --out-npz upper_mod_blockout.npz
+```
+
+`--method heightfield`（預設）在就位方向上做平行射線，間距 `--ray-spacing`（預設 0.1 mm）。每個欄位只留迎向就位側的第一個交點，該高度的下游視為實心。`--conservative-radius` 預設為 1.5 倍射線間距，會在鄰域裡改採最靠入口的高度，避免陡壁落在兩條射線中間時少填；設 0 就關閉。`--draft-angle` 預設 0，會讓這層鄰域再依距離往入口傾斜。表面上下 `--band`（預設 0.5 mm）的窄帶裡，距離取精確口掃距離與高度場距離的較小者。`--smooth-fill` 預設 0，只平滑填補區；接觸區仍投影回口掃。`--method legacy` 仍是原先的佔有體素加距離轉換，體素用 `--voxel-size`（預設 0.3 mm）。
+
+`--blockout-gap` 預設 0，正值會把填補後的表面再往外偏移。`--show` 才開視窗；`--views` 只對 legacy 畫剖面比較。找不到 STL 時程式會說明缺哪個檔並以離開碼 1 結束。`--insertion auto` 但點雲不存在時也一樣。
+
+輸出的 `.npz` 有 `values`（float32，內部為負）、`origin`、`spacing`、`axes`、`insertion`、`blockout_gap`。索引 `(i, j, k)` 的世界座標是 `origin + axes @ ((i, j, k) * spacing)`，`axes` 第三欄就是就位方向。
+
+目前的限制：
+
+- 距離場是佔有體素的歐氏距離轉換，不是網格的精確有號距離，零等值面大約有一個體素的誤差。
+- 沿就位方向會從第一次碰到實心一直填到網格下游邊界，所以下游的 padding 在輪廓影子裡會多出一截裙邊。沒有倒凹的形狀在自己的軸向範圍內不會被撐胖，但這截裙邊仍然在。
+- 體素預設 0.3 mm。網格超過約 1200 萬個體素會停止，並請你加大間距。
+- 還沒有把填補結果從導板減去。
+
+測試使用 pytest（未列入執行導板所需的依賴，見 `requirements.txt` 的 Development 註解）：
+
+```powershell
+pip install pytest
+pytest
+```
