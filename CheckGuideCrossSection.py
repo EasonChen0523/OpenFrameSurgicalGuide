@@ -45,8 +45,8 @@ def measure_arch_wall_thickness(
     spline_points: np.ndarray,
     n_samples: int = 80,
     s_min: float = -1.5,
-    s_max: float = 5.0,
-    s_steps: int = 326,
+    s_max: float = 8.5,
+    s_steps: int = 501,
 ) -> dict:
     """Probe outward normals along an arch spline and measure local guide wall thickness.
 

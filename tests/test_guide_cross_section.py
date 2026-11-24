@@ -14,6 +14,7 @@ from OpenFrameGuide_CompleteEngine import (  # noqa: E402
     DEFAULT_CLEARANCE_GAP,
     DEFAULT_WALL_THICKNESS,
     MacroBackboneSDFEngine,
+    _project_points_to_sdf_level,
     build_shell_band_sdf,
 )
 
@@ -118,3 +119,37 @@ def test_measure_arch_wall_thickness_distinguishes_d_profile_from_crescent():
     assert after_stats["min_thickness_mm"] >= 2.5
     assert after_stats["max_blockout_intrusion_mm"] == 0.0
     assert before_stats["min_thickness_mm"] < 1.0
+
+
+def test_curve_projection_does_not_tear_across_edentulous_gap():
+    origin = np.array([-4.0, -8.0, -4.0], dtype=np.float64)
+    spacing = np.array([0.4, 0.4, 0.4], dtype=np.float64)
+    xs = origin[0] + np.arange(26) * spacing[0]
+    ys = origin[1] + np.arange(41) * spacing[1]
+    zs = origin[2] + np.arange(26) * spacing[2]
+    xx, yy, zz = np.meshgrid(xs, ys, zs, indexing="ij")
+
+    # Two teeth separated by an edentulous gap along y (y in [-3.5, +3.5]).
+    tooth_a = np.sqrt(xx**2 + (yy + 5.5) ** 2 + zz**2) - 2.0
+    tooth_b = np.sqrt(xx**2 + (yy - 5.5) ** 2 + zz**2) - 2.0
+    blockout_sdf = np.minimum(tooth_a, tooth_b).astype(np.float32)
+    grad_xyz = np.gradient(blockout_sdf, spacing[0], spacing[1], spacing[2])
+
+    # Smooth spline bridging across the gap at x = 2.0, z = 0.0.
+    y_line = np.linspace(-6.0, 6.0, 121)
+    raw_curve = np.column_stack([np.full_like(y_line, 2.0), y_line, np.zeros_like(y_line)])
+
+    projected = _project_points_to_sdf_level(
+        raw_curve,
+        blockout_sdf,
+        grad_xyz,
+        origin,
+        spacing,
+        target_value=1.17,
+        is_curve=True,
+    )
+    step_lengths = np.linalg.norm(np.diff(projected, axis=0), axis=1)
+    # Curve stays smooth and continuous without tearing toward the two adjacent teeth.
+    assert float(np.max(step_lengths)) < 0.3
+    assert np.all(np.diff(projected[:, 1]) > 0.0)
+

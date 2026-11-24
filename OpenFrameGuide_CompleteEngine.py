@@ -115,12 +115,41 @@ def evaluate_blockout_sdf_on_grid(
     return _signed_edt_from_occupancy(occupied, spacing)
 
 
-def _project_points_to_sdf_level(points, sdf_vol, grad_xyz, origin, spacing, target_value, iters=6):
-    """Project 3D points along the SDF gradient onto the ``sdf == target_value`` level set."""
-    p = np.asarray(points, dtype=np.float64).copy()
+def _project_points_to_sdf_level(
+    points,
+    sdf_vol,
+    grad_xyz,
+    origin,
+    spacing,
+    target_value,
+    iters=6,
+    is_curve=False,
+    max_inward_shift=0.6,
+    max_outward_shift=2.5,
+    smooth_sigma=3.0,
+):
+    """Project 3D points along the SDF gradient onto ``sdf == target_value``.
+
+    When ``is_curve=True``, projection is restricted to the plane perpendicular
+    to the local curve tangent and inward pull across edentulous gaps is clamped
+    (``max_inward_shift``) so the backbone never tears toward adjacent teeth or
+    dives onto the buccal gingiva.
+    """
+    p0 = np.asarray(points, dtype=np.float64)
+    p = p0.copy()
     orig = np.asarray(origin, dtype=np.float64)
     step = np.asarray(spacing, dtype=np.float64)
     gx, gy, gz = grad_xyz
+
+    tangents = None
+    if is_curve and len(p0) >= 3:
+        t = np.zeros_like(p0)
+        t[1:-1] = p0[2:] - p0[:-2]
+        t[0] = p0[1] - p0[0]
+        t[-1] = p0[-1] - p0[-2]
+        t_norm = np.linalg.norm(t, axis=1, keepdims=True)
+        tangents = np.where(t_norm > 1e-8, t / np.maximum(t_norm, 1e-8), 0.0)
+
     for _ in range(iters):
         idx = ((p - orig) / step).T
         val = ndimage.map_coordinates(sdf_vol, idx, order=1, mode="nearest")
@@ -131,11 +160,26 @@ def _project_points_to_sdf_level(points, sdf_vol, grad_xyz, origin, spacing, tar
                 ndimage.map_coordinates(gz, idx, order=1, mode="nearest"),
             ]
         )
+        if tangents is not None:
+            g = g - np.sum(g * tangents, axis=1, keepdims=True) * tangents
         g_norm = np.linalg.norm(g, axis=1, keepdims=True)
         valid = g_norm[:, 0] > 1e-6
         if not np.any(valid):
             break
-        p[valid] -= ((val[valid] - target_value)[:, None]) * (g[valid] / g_norm[valid])
+        unit_g = np.zeros_like(g)
+        unit_g[valid] = g[valid] / g_norm[valid]
+        delta = val - target_value  # > 0 means pull inward (-unit_g); < 0 means push outward (+unit_g)
+        p[valid] -= delta[valid, None] * unit_g[valid]
+
+        if is_curve:
+            disp = p - p0
+            signed_shift = np.sum(disp * unit_g, axis=1)
+            clamped_shift = np.clip(signed_shift, -float(max_inward_shift), float(max_outward_shift))
+            excess = signed_shift - clamped_shift
+            p[valid] -= excess[valid, None] * unit_g[valid]
+
+    if is_curve and smooth_sigma > 0.0 and len(p) >= 5:
+        p = ndimage.gaussian_filter1d(p, sigma=float(smooth_sigma), axis=0, mode="nearest")
     return p.astype(np.float32)
 
 def log(msg):
@@ -344,9 +388,14 @@ class MacroBackboneSDFEngine:
             height = spec.get("height", 5.0)
             all_sleeve_centers.append(pt + vec * (offset + height / 2.0))
 
-        # 3. 建立邊界與 Voxel Grid (確保覆蓋 c + t_wall 等厚殼層)
+        # 3. 建立邊界與 Voxel Grid (納入跨咬合面橫樑，確保覆蓋 c + t_wall 等厚殼層且不裁頂)
         combined_backbone_pts = np.vstack(backbone_segments).astype(np.float32)
-        all_bounds_pts = np.vstack([combined_backbone_pts, np.array(all_sleeve_centers, dtype=np.float32)]) if len(all_sleeve_centers) > 0 else combined_backbone_pts
+        bounds_chunks = [combined_backbone_pts]
+        if len(arch_loop_segments) > 0:
+            bounds_chunks.append(np.vstack(arch_loop_segments).astype(np.float32))
+        if len(all_sleeve_centers) > 0:
+            bounds_chunks.append(np.array(all_sleeve_centers, dtype=np.float32))
+        all_bounds_pts = np.vstack(bounds_chunks)
         pad = max(4.5, float(gap + wall_thickness + 1.8)) if use_shell_band else 4.5
         min_b = np.min(all_bounds_pts, axis=0) - pad
         max_b = np.max(all_bounds_pts, axis=0) + pad
@@ -389,20 +438,26 @@ class MacroBackboneSDFEngine:
             grad_xyz = np.gradient(blockout_sdf, spacing[0], spacing[1], spacing[2])
             target_level = float(gap) + 0.35 * float(wall_thickness)
             buccal_pts_used = _project_points_to_sdf_level(
-                buccal_spline.points, blockout_sdf, grad_xyz, min_b, spacing, target_level
+                buccal_spline.points, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True
             )
             lingual_pts_used = _project_points_to_sdf_level(
-                lingual_spline.points, blockout_sdf, grad_xyz, min_b, spacing, target_level
+                lingual_spline.points, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True
             )
             combined_backbone_pts = np.vstack([buccal_pts_used, lingual_pts_used]).astype(np.float32)
 
             skeleton_kdtree = KDTree(combined_backbone_pts)
             distances, _ = skeleton_kdtree.query(grid_pts, workers=-1)
-            skeleton_band_sdf = (distances.astype(np.float32) - np.float32(band_radius)).reshape((nx, ny, nz))
+            distances_3d = distances.astype(np.float32).reshape((nx, ny, nz))
+            skeleton_band_sdf = distances_3d - np.float32(band_radius)
 
             if len(arch_loop_segments) > 0:
-                projected_loops = _project_points_to_sdf_level(
-                    np.vstack(arch_loop_segments), blockout_sdf, grad_xyz, min_b, spacing, target_level
+                projected_loops = np.vstack(
+                    [
+                        _project_points_to_sdf_level(
+                            seg, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True, smooth_sigma=1.5
+                        )
+                        for seg in arch_loop_segments
+                    ]
                 )
                 loop_dists, _ = KDTree(projected_loops).query(grid_pts, workers=-1)
                 loop_band_sdf = (loop_dists.astype(np.float32) - np.float32(loop_band_radius)).reshape((nx, ny, nz))
@@ -420,6 +475,11 @@ class MacroBackboneSDFEngine:
 
             shell_sdf = build_shell_band_sdf(blockout_sdf, gap=gap, wall_thickness=wall_thickness)
             global_sdf = self._smax_poly(shell_sdf, skeleton_band_sdf, k=smax_k)
+
+            # 缺牙跨距平滑橋接龍骨：在有牙區完全包覆於 D 形殼層內，在缺牙區以等徑 t_wall 連續跨越
+            bridge_radius = np.float32(wall_thickness * 0.5)
+            bridge_sdf = np.maximum(distances_3d - bridge_radius, np.float32(gap) - blockout_sdf)
+            global_sdf = self._smin_poly(global_sdf, bridge_sdf, k=0.4)
 
             # 套筒三腳架連接臂：連向投影後的主幹，與 D 形骨架聯集並裁切至間隙外（避免穿透口掃）
             buccal_ref = pv.PolyData(buccal_pts_used)
@@ -469,8 +529,10 @@ class MacroBackboneSDFEngine:
                 tripod_pts = np.vstack(tripod_segments).astype(np.float32)
                 tripod_dists, _ = KDTree(tripod_pts).query(grid_pts, workers=-1)
                 tripod_sdf = (tripod_dists.astype(np.float32) - np.float32(1.0)).reshape((nx, ny, nz))
-                tripod_sdf = np.maximum(tripod_sdf, np.float32(gap) - blockout_sdf)
                 global_sdf = self._smin_poly(global_sdf, tripod_sdf, k=0.6)
+
+            # 確保 smin 平滑融合後內表面仍嚴格維持於間隙 c 外（零穿透口掃）
+            global_sdf = np.maximum(global_sdf, np.float32(gap) - blockout_sdf)
         else:
             # 原始無口掃模式：保持舊有圓管骨架與連接臂邏輯
             strut_segments = list(arch_loop_segments)
