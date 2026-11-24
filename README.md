@@ -21,7 +21,8 @@
 
 ## 專案結構簡介
 
-- `OpenFrameGuide_CompleteEngine.py`：核心導板生成引擎主程式（整合記憶體優化、`smin` 與 60 度非對稱三腳架邏輯）。
+- `OpenFrameGuide_CompleteEngine.py`：核心導板生成引擎主程式（整合記憶體優化、`smin`、60 度非對稱三腳架，以及以倒凹填補等厚殼層帶與多項式 `smax` 交集生成的 D 形剖面骨架）。
+- `CheckGuideCrossSection.py`：驗證沿牙弓最小壁厚（目標 `>= 2.5 mm`）與最大口掃穿透（目標 `0`），並輸出前後剖面比較圖至 `docs/cross_sections/`。
 - `ScanUndercutBlockout.py`：口掃的體素倒凹填補。只產出填補後的距離場，不修改導板。
 - `data/`：存放點雲資料 (`.pts`)、3D 牙模 (`.stl`) 及套筒參數設定檔 (`.json`)。
 
@@ -55,7 +56,15 @@ pip install -r requirements.txt
 python OpenFrameGuide_CompleteEngine.py --pts data/upper_mod.pts --json data/upper_mod_sleeve_params.json --stl data/upper_mod.stl
 ```
 
-這條指令只開啟 3D 互動視窗。口掃 STL 只以半透明模型顯示：這個入口不會從導板減去口掃，也不會寫出 STL。
+引擎會在倒凹填補 SDF 上建立等厚殼層帶（內表面間隙 `c = 0.12 mm`，外表面 `c + t_wall = 3.12 mm`，預設 `t_wall = 3.0 mm`），並以 $C^1$ 多項式平滑交集（`smax`）與骨架帶相交，使導板骨架呈現貼牙側平整、外側圓頂的 **D 形剖面**，避免穿透口掃或於布林差集後退化為薄半圓／新月形。若已由 `ScanUndercutBlockout.py` 產出 `.npz`，可加傳 `--blockout-npz upper_mod_blockout.npz` 加速；亦可加傳 `--out-stl guide.stl --no-show` 直接輸出網格。
+
+### 2.1 剖面壁厚與穿透檢查
+
+```powershell
+python CheckGuideCrossSection.py --pts data/upper_mod.pts --json data/upper_mod_sleeve_params.json --stl data/upper_mod.stl --out-dir docs/cross_sections
+```
+
+腳本會回報頰側／舌側沿牙弓的最小壁厚（目標 `>= 2.5 mm`）以及所有導板網格頂點對口掃網格的最大穿透深度（目標 `0`），並在 `docs/cross_sections/` 輸出修復前後的剖面比較圖（`section_01_buccal_posterior.png` ～ `section_04_lingual_posterior.png`）。若未達標會以非零離開碼結束。
 
 ### 3. 口掃倒凹填補
 
