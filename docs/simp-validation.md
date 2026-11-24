@@ -1,0 +1,71 @@
+# 3D SIMP Topology Optimization Validation (Hex8 Voxel FEA)
+
+This document summarizes the standalone validation of the minimal 3D SIMP topology optimization module (`simp/`) on four canonical benchmark problems before integrating it into the surgical guide pipeline (see GitHub issue #3).
+
+## Setup & Formulation
+
+### Finite Element Model (`simp/fea_hex8.py`)
+- **Element**: 8-node trilinear hexahedron (Hex8) on a regular cubic voxel grid of edge length $h$, integrated exactly with $2 \times 2 \times 2$ Gauss-Legendre quadrature.
+- **Constitutive law**: Linear elastic, isotropic, parameterized by Young's modulus $E$ and Poisson's ratio $\nu$.
+- **Linear solver**: Reduced free-DOF sparse assembly (`K_ff`) solved with `scipy.sparse.linalg.spsolve` for small grids ($\le 12{,}000$ free DOFs) and warm-started Preconditioned Conjugate Gradient (`cg`) with PyAMG smoothed aggregation (when installed) or Jacobi diagonal preconditioning for larger grids.
+- **Analytical verification**: On a solid slender cantilever (`32x4x4`, $h = 0.5$, $E = 2000$, $\nu = 0.3$, $L/H = 8$), the Hex8 tip deflection matches Euler-Bernoulli beam theory ($\delta = P L^3 / (3 E I)$) within 10% (verified in `tests/test_simp_hex8.py`).
+
+### SIMP Optimizer (`simp/simp.py`)
+- **Material interpolation**:
+  $$E(\tilde{\rho}_e) = E_{\min} + \tilde{\rho}_e^p (E_0 - E_{\min}), \qquad p = 3, \quad E_{\min} = 10^{-9} E_0$$
+- **Density filter**: 3D linear cone filter of radius $r_{\min}$ (in voxel units) applied to design variables, with exact adjoint sensitivity filtering.
+- **Masks**: `frozen_mask` enforces $\tilde{\rho}_e = 1$ (non-design solid, e.g. loaded top plate) and `void_mask` enforces $\tilde{\rho}_e = 0$ (non-design void) at every iteration.
+- **Update rule**: Optimality Criteria (OC) with move limit $m = 0.2$ and bisection on the active-domain physical volume constraint.
+
+## Parameters
+
+All four cases were executed via `python scripts/run_simp_cases.py` using `E0 = 1.0`, `Emin = 1e-9`, `nu = 0.3`, `h = 1.0`, `penal = 3.0`, `rmin = 1.5`, `move = 0.2`, `max_iter = 50`, `tol = 0.01`, and total downward load $F_z = -1.0$:
+
+| Case | Boundary Conditions & Frozen Mask |
+| --- | --- |
+| **Cantilever Beam** | Fixed (`ux=uy=uz=0`) at $x = 0$ face; downward tip load along bottom-right edge ($x = L, z = 0$). No frozen mask. |
+| **Pyramid Support** | Centered $4 \times 4 \times 1$ frozen top plate at $z = H$ with uniform downward load; outer perimeter fixed at $z = 0$. |
+| **Tripod Support** | Centered circular frozen top plate at $z = H$ with uniform downward load; 3 circular support pads at $120^\circ$ intervals on $z = 0$. |
+| **Four-Leg Support** | Full $16 \times 16 \times 1$ frozen top plate at $z = H$ with uniform downward load; 4 corner support pads on $z = 0$. |
+
+## Results
+
+Measured on a Windows laptop (Python 3.11, NumPy 2.4, SciPy 1.17, direct `spsolve` backend since all four coarse grids have $\le 12{,}000$ free DOFs):
+
+| Case | Grid | Target (Final) VolFrac | Iterations | Initial Compliance | Final Compliance | Runtime |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Cantilever Beam | `24x8x8` | 0.30 (0.3000) | 50 | 545.6 | 61.55 | 9.04 s |
+| Pyramid Support | `16x16x12` | 0.22 (0.2200) | 50 | 15.59 | 0.6376 | 37.25 s |
+| Tripod Support | `16x16x12` | 0.22 (0.2200) | 50 | 16.02 | 0.4459 | 36.87 s |
+| Four-Leg Support | `16x16x12` | 0.25 (0.2500) | 50 | 46.8 | 0.7515 | 48.65 s |
+
+Key observations:
+- Every case runs well under the 2-minute target (9–49 s).
+- Compliance drops smoothly by 89%–98% from the initial uniform field.
+- Final active-domain volume fraction matches the target to within $< 10^{-4}$ (well within the 1% threshold).
+- Frozen top plates remain strictly at density $1.0$ throughout optimization and cleanly transfer load into the emerging struts.
+
+## Figures
+
+### Normalized Compliance History
+![Normalized compliance history across all four cases](simp_figures/compliance_history.png)
+
+### Case 1: Cantilever Beam
+![Cantilever beam 3D SIMP result](simp_figures/cantilever.png)
+
+### Case 2: Pyramid Support
+![Pyramid support 3D SIMP result](simp_figures/pyramid.png)
+
+### Case 3: Tripod Support
+![Tripod support 3D SIMP result](simp_figures/tripod.png)
+
+### Case 4: Four-Leg Support
+![Four-leg support 3D SIMP result](simp_figures/four_leg.png)
+
+## Known Limitations
+
+1. **Coarse voxel resolution & staircasing**: Regular Hex8 grids on coarse meshes produce stair-stepped surfaces; converting to a smooth printable surgical guide will require finer grids plus marching-cubes / SDF smoothing.
+2. **Intermediate ("gray") densities**: Density filtering without Heaviside projection leaves a 1–2 voxel gray transition band along boundaries; thresholding at $\rho = 0.5$ can slightly alter effective volume and thin-member connectivity.
+3. **Linear solver scaling**: `spsolve` (SuperLU) scales super-linearly in memory and time in 3D. Above ~12,000 free DOFs the solver switches to CG; without `pyamg` installed, Jacobi-preconditioned CG converges much more slowly on high-contrast ($10^9$) SIMP stiffness matrices.
+4. **Single static load case & linear elasticity**: Current cases optimize compliance for a single static vertical load under small-strain linear elasticity. Real surgical guides experience multi-directional drilling forces and torque, requiring multi-load compliance formulations.
+5. **No manufacturing or anatomical constraints yet**: Minimum feature thickness, overhang/3D-printing constraints, and dental undercut / tissue clearance masks are not yet coupled into this standalone validation module.
