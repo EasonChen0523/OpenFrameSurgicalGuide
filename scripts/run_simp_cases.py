@@ -21,8 +21,30 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from simp.cases import SIMPCase, get_all_cases  # noqa: E402
+from simp.cases import (  # noqa: E402
+    SIMPCase,
+    get_all_cases,
+    make_cantilever_case,
+    make_four_leg_case,
+    make_pyramid_case,
+    make_tripod_case,
+)
 from simp.simp import SIMPResult, run_simp  # noqa: E402
+
+
+def get_cases_for_resolution(resolution: str) -> Dict[str, SIMPCase]:
+    """Return the four validation cases at either 'coarse' or 'fine' (1.5x) resolution."""
+    if resolution == "coarse":
+        return get_all_cases()
+    if resolution == "fine":
+        cases = [
+            make_cantilever_case(shape=(36, 12, 12), rmin=2.0),
+            make_pyramid_case(shape=(24, 24, 18), rmin=2.0),
+            make_tripod_case(shape=(24, 24, 18), rmin=2.0),
+            make_four_leg_case(shape=(24, 24, 18), rmin=2.0),
+        ]
+        return {c.name: c for c in cases}
+    raise ValueError(f"Unknown resolution: {resolution}")
 
 
 def _set_equal_3d_axes(ax: plt.Axes, shape: Tuple[int, int, int]) -> None:
@@ -176,6 +198,12 @@ def main() -> None:
         help="Maximum SIMP iterations per case.",
     )
     parser.add_argument(
+        "--resolution",
+        choices=("coarse", "fine"),
+        default="coarse",
+        help="Grid preset: coarse (24x8x8 / 16x16x12) or fine (36x12x12 / 24x24x18).",
+    )
+    parser.add_argument(
         "--tol",
         type=float,
         default=0.01,
@@ -184,12 +212,13 @@ def main() -> None:
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    cases = get_all_cases()
+    cases = get_cases_for_resolution(args.resolution)
+    suffix = "" if args.resolution == "coarse" else f"_{args.resolution}"
     results: Dict[str, Tuple[SIMPCase, SIMPResult]] = {}
 
     rows: List[str] = []
     for name, case in cases.items():
-        print(f"Running {name} ({case.shape}, volfrac={case.volfrac})...", flush=True)
+        print(f"Running {name} ({case.shape}, volfrac={case.volfrac}, rmin={case.rmin})...", flush=True)
         res = run_simp(
             shape=case.shape,
             volfrac=case.volfrac,
@@ -207,7 +236,7 @@ def main() -> None:
         )
         results[name] = (case, res)
 
-        out_png = args.out_dir / f"{name}.png"
+        out_png = args.out_dir / f"{name}{suffix}.png"
         save_case_figure(case, res, out_png)
 
         grid_str = f"{case.shape[0]}x{case.shape[1]}x{case.shape[2]}"
@@ -223,7 +252,7 @@ def main() -> None:
             f"{res.iterations} | {c0:.4g} | {cf:.4g} | {res.runtime_s:.2f} s |"
         )
 
-    save_compliance_summary(results, args.out_dir / "compliance_history.png")
+    save_compliance_summary(results, args.out_dir / f"compliance_history{suffix}.png")
 
     print("\nMarkdown summary table:")
     print("| Case | Grid | Target (Final) VolFrac | Iterations | Initial Compliance | Final Compliance | Runtime |")

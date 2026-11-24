@@ -62,6 +62,28 @@ Key observations:
 ### Case 4: Four-Leg Support
 ![Four-leg support 3D SIMP result](simp_figures/four_leg.png)
 
+## Fine-Grid Scaling Study (1.5× per axis, ~3.4× voxels)
+
+To verify mesh-resolution scaling and the iterative CG solver path, all four cases were re-run at 1.5× linear resolution (`rmin = 2.0`, `max_iter = 50`) via `python scripts/run_simp_cases.py --resolution fine`. Because every fine grid exceeds the 12,000 free-DOF threshold, `VoxelFEASolver` automatically switched from direct `spsolve` to warm-started Jacobi-preconditioned CG (`cg_jacobi`).
+
+| Case | Fine Grid | Voxels (~Free DOFs) | Solver | Target (Final) VolFrac | Iterations | Initial Compliance | Final Compliance | Runtime |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| Cantilever Beam | `36x12x12` | 5,184 (~18k) | `cg_jacobi` | 0.30 (0.3000) | 50 | 368.4 | 37.47 | 42.96 s |
+| Pyramid Support | `24x24x18` | 10,368 (~35k) | `cg_jacobi` | 0.22 (0.2200) | 50 | 11.48 | 0.4061 | 24.46 s |
+| Tripod Support | `24x24x18` | 10,368 (~35k) | `cg_jacobi` | 0.22 (0.2200) | 50 | 10.53 | 0.2751 | 34.45 s |
+| Four-Leg Support | `24x24x18` | 10,368 (~35k) | `cg_jacobi` | 0.25 (0.2500) | 50 | 11.37 | 0.3958 | 39.63 s |
+
+Key scaling observations:
+- Warm-started `cg_jacobi` is **4–15× faster** than direct `spsolve` at these grid sizes (e.g., `24x24x18` pyramid runs in **24.46 s** total vs ~9 s *per iteration* with `spsolve`), so all three `24x24x18` cases actually finished faster than the coarser `16x16x12` `spsolve` runs despite having 3.4× as many voxels.
+- Structural features (cantilever web profile, pyramid arches, tripod legs, and four-leg haunches) become noticeably smoother and better resolved while preserving the exact same topologies and target volume fractions.
+
+### Fine-Grid Figures
+![Fine-grid normalized compliance history](simp_figures/compliance_history_fine.png)
+![Fine-grid cantilever beam](simp_figures/cantilever_fine.png)
+![Fine-grid pyramid support](simp_figures/pyramid_fine.png)
+![Fine-grid tripod support](simp_figures/tripod_fine.png)
+![Fine-grid four-leg support](simp_figures/four_leg_fine.png)
+
 ## Known Limitations
 
 1. **Coarse voxel resolution & staircasing**: Regular Hex8 grids on coarse meshes produce stair-stepped surfaces; converting to a smooth printable surgical guide will require finer grids plus marching-cubes / SDF smoothing.
