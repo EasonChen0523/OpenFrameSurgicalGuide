@@ -124,9 +124,9 @@ def _project_points_to_sdf_level(
     target_value,
     iters=6,
     is_curve=False,
-    max_inward_shift=0.6,
+    max_inward_shift=0.0,
     max_outward_shift=2.5,
-    smooth_sigma=3.0,
+    smooth_sigma=15.0,
 ):
     """Project 3D points along the SDF gradient onto ``sdf == target_value``.
 
@@ -479,7 +479,7 @@ class MacroBackboneSDFEngine:
             # 缺牙跨距平滑橋接龍骨：在有牙區完全包覆於 D 形殼層內，在缺牙區以等徑 t_wall 連續跨越
             bridge_radius = np.float32(wall_thickness * 0.5)
             bridge_sdf = np.maximum(distances_3d - bridge_radius, np.float32(gap) - blockout_sdf)
-            global_sdf = self._smin_poly(global_sdf, bridge_sdf, k=0.4)
+            global_sdf = self._smin_poly(global_sdf, bridge_sdf, k=1.5)
 
             # 套筒三腳架連接臂：連向投影後的主幹，與 D 形骨架聯集並裁切至間隙外（避免穿透口掃）
             buccal_ref = pv.PolyData(buccal_pts_used)
