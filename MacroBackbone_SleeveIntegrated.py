@@ -239,10 +239,30 @@ class SleeveIntegrationHandler:
         return all_housings, all_lumens, np.array(centers)
 
 
-def verify_paths_with_sleeves(pts_path, json_path, stl_path):
+def verify_paths_with_sleeves(pts_path, json_path, stl_path, export_path=None):
     projector = MacroBackbonePathProjector(pts_path)
     b_pts, l_pts, o_pts, occ_loops, term_loops, sorted_teeth = projector.generate_surface_clinging_paths()
-    
+
+    # 建立稠密 Spline
+    buccal_spline = pv.Spline(b_pts, n_points=500)
+    lingual_spline = pv.Spline(l_pts, n_points=500)
+
+    # >>> 【新增實作區塊開始】：匯出 POC 骨架 Spline 路徑快取檔 <<<
+    if export_path:
+        os.makedirs(os.path.dirname(os.path.abspath(export_path)), exist_ok=True)
+        export_data = {
+            "buccal_spline_points": buccal_spline.points.astype(np.float32),
+            "lingual_spline_points": lingual_spline.points.astype(np.float32),
+            "occlusal_loops": np.array([pv.Spline(loop, n_points=25).points.astype(np.float32) for loop in occ_loops], dtype=object),
+            "terminal_loops": np.array([pv.Spline(t_loop, n_points=25).points.astype(np.float32) for t_loop in term_loops], dtype=object),
+            "buccal_feature_pts": b_pts.astype(np.float32),
+            "lingual_feature_pts": l_pts.astype(np.float32),
+            "occlusal_feature_pts": o_pts.astype(np.float32)
+        }
+        np.savez_compressed(export_path, **export_data)
+        log(f"已成功匯出 POC 骨架 Spline 數據至快取檔案: {export_path}")
+    # >>> 【新增實作區塊結束】 <<<
+
     sleeve_handler = SleeveIntegrationHandler(json_path)
     sleeve_housings, sleeve_lumens_list, sleeve_centers = sleeve_handler.generate_sleeves_meshes()
     
@@ -294,6 +314,7 @@ if __name__ == "__main__":
     parser.add_argument("--pts", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod.pts")
     parser.add_argument("--json", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod_sleeve_params.json")
     parser.add_argument("--stl", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\upper_mod.stl")
+    parser.add_argument("--export", type=str, default=r"F:\AI\OpenedFrameSurgicalGuide\data\arch_backbone_splines.npz", help="匯出骨架 Spline 路徑檔 (.npz)")
     args = parser.parse_args()
     
-    verify_paths_with_sleeves(args.pts, args.json, args.stl)
+    verify_paths_with_sleeves(args.pts, args.json, args.stl, args.export)
