@@ -203,10 +203,10 @@ class VoxelFEASolver:
         cols = np.tile(edof_free, (1, 24))  # (n_elem, 576)
         keep = (rows >= 0) & (cols >= 0)
 
-        self._rows_ff = rows[keep]
-        self._cols_ff = cols[keep]
+        self._rows_ff = rows[keep].astype(np.int32)
+        self._cols_ff = cols[keep].astype(np.int32)
         self._elem_idx_ff = np.broadcast_to(
-            np.arange(self.n_elem, dtype=np.int64)[:, None], rows.shape
+            np.arange(self.n_elem, dtype=np.int32)[:, None], rows.shape
         )[keep]
         self._ke_val_ff = np.broadcast_to(self._ke0_flat[None, :], rows.shape)[keep].copy()
 
@@ -268,17 +268,22 @@ class VoxelFEASolver:
         vals = (E_flat[:, None] * self._ke0_flat[None, :]).ravel()
         return sparse.coo_matrix((vals, (rows, cols)), shape=(self.n_dofs, self.n_dofs)).tocsc()
 
-    def assemble_free(self, element_E: np.ndarray) -> sparse.csc_matrix:
+    def assemble_free(
+        self,
+        element_E: np.ndarray,
+        fmt: Literal["csc", "csr"] = "csc",
+    ) -> sparse.spmatrix:
         """Assemble the reduced stiffness matrix ``K_ff`` on free DOFs."""
         E_flat = np.asarray(element_E, dtype=np.float64).ravel()
         if E_flat.size != self.n_elem:
             raise ValueError(f"Expected {self.n_elem} element moduli, got {E_flat.size}")
 
         vals = E_flat[self._elem_idx_ff] * self._ke_val_ff
-        return sparse.coo_matrix(
+        coo = sparse.coo_matrix(
             (vals, (self._rows_ff, self._cols_ff)),
             shape=(self.n_free, self.n_free),
-        ).tocsc()
+        )
+        return coo.tocsr() if fmt == "csr" else coo.tocsc()
 
     def _choose_backend(self) -> Literal["spsolve", "cg_pyamg", "cg_jacobi"]:
         if self.solver == "auto":
@@ -327,13 +332,13 @@ class VoxelFEASolver:
         if np.linalg.norm(f_free) == 0.0:
             return u
 
-        K_ff = self.assemble_free(element_E)
         backend = self._choose_backend()
 
         if backend == "spsolve":
+            K_ff = self.assemble_free(element_E, fmt="csc")
             u_free = spsolve(K_ff, f_free)
         else:
-            K_csr = K_ff.tocsr()
+            K_csr = self.assemble_free(element_E, fmt="csr")
             if backend == "cg_pyamg" and HAS_PYAMG:
                 ml = pyamg.smoothed_aggregation_solver(K_csr)
                 M = ml.aspreconditioner(cycle="V")
@@ -364,7 +369,7 @@ class VoxelFEASolver:
             )
             if info != 0:
                 # Fallback to direct solve if CG fails to converge within maxiter.
-                u_free = spsolve(K_ff, f_free)
+                u_free = spsolve(K_csr.tocsc(), f_free)
 
         self._last_u_free = u_free
         u[self.free_dofs] = u_free

@@ -15,6 +15,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ from simp.simp import SIMPResult, run_simp  # noqa: E402
 
 
 def get_cases_for_resolution(resolution: str) -> Dict[str, SIMPCase]:
-    """Return the four validation cases at either 'coarse' or 'fine' (1.5x) resolution."""
+    """Return the four validation cases at 'coarse', 'fine' (1.5x), or 'ultra' (2-2.5x)."""
     if resolution == "coarse":
         return get_all_cases()
     if resolution == "fine":
@@ -44,7 +45,74 @@ def get_cases_for_resolution(resolution: str) -> Dict[str, SIMPCase]:
             make_four_leg_case(shape=(24, 24, 18), rmin=2.0),
         ]
         return {c.name: c for c in cases}
+    if resolution == "ultra":
+        cases = [
+            make_cantilever_case(shape=(60, 20, 20), volfrac=0.20, rmin=2.4),
+            make_pyramid_case(shape=(32, 32, 24), volfrac=0.16, rmin=2.2),
+            make_tripod_case(shape=(32, 32, 24), volfrac=0.16, rmin=2.2),
+            make_four_leg_case(shape=(32, 32, 24), volfrac=0.18, rmin=2.2),
+        ]
+        return {c.name: c for c in cases}
     raise ValueError(f"Unknown resolution: {resolution}")
+
+
+def _plot_shaded_voxels(
+    ax: plt.Axes,
+    solid: np.ndarray,
+    frozen_mask: np.ndarray,
+) -> None:
+    """Fast exposed-face 3D voxel renderer with directional Lambertian shading."""
+    nx, ny, nz = solid.shape
+    padded = np.zeros((nx + 2, ny + 2, nz + 2), dtype=bool)
+    padded[1:-1, 1:-1, 1:-1] = solid
+
+    # Directional lighting (normalized key light + ambient fill)
+    light = np.array([0.45, -0.55, 0.70], dtype=np.float64)
+    light /= np.linalg.norm(light)
+
+    base_design = np.array([0.16, 0.56, 0.68], dtype=np.float64)
+    base_frozen = np.array([0.90, 0.46, 0.16], dtype=np.float64)
+
+    # (neighbor_slice, face_normal, 4 corner offsets in unit cube)
+    face_specs = [
+        (padded[2:, 1:-1, 1:-1], (1, 0, 0), [(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)]),
+        (padded[:-2, 1:-1, 1:-1], (-1, 0, 0), [(0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)]),
+        (padded[1:-1, 2:, 1:-1], (0, 1, 0), [(0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)]),
+        (padded[1:-1, :-2, 1:-1], (0, -1, 0), [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]),
+        (padded[1:-1, 1:-1, 2:], (0, 0, 1), [(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]),
+        (padded[1:-1, 1:-1, :-2], (0, 0, -1), [(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)]),
+    ]
+
+    quad_chunks: List[np.ndarray] = []
+    color_chunks: List[np.ndarray] = []
+
+    for nbr, normal, corners in face_specs:
+        exposed = solid & (~nbr)
+        ix, iy, iz = np.nonzero(exposed)
+        if ix.size == 0:
+            continue
+        origin = np.stack([ix, iy, iz], axis=1).astype(np.float64)  # (m, 3)
+        offs = np.asarray(corners, dtype=np.float64)  # (4, 3)
+        quads = origin[:, None, :] + offs[None, :, :]  # (m, 4, 3)
+        quad_chunks.append(quads)
+
+        n_vec = np.asarray(normal, dtype=np.float64)
+        shade = 0.42 + 0.58 * max(0.0, float(np.dot(n_vec, light)))
+        is_frz = frozen_mask[ix, iy, iz]
+        rgb = np.where(is_frz[:, None], base_frozen[None, :], base_design[None, :]) * shade
+        rgba = np.concatenate([np.clip(rgb, 0.0, 1.0), np.ones((ix.size, 1))], axis=1)
+        color_chunks.append(rgba)
+
+    if quad_chunks:
+        all_quads = np.concatenate(quad_chunks, axis=0)
+        all_colors = np.concatenate(color_chunks, axis=0)
+        poly = Poly3DCollection(
+            all_quads,
+            facecolors=all_colors,
+            edgecolors="none",
+            antialiased=False,
+        )
+        ax.add_collection3d(poly)
 
 
 def _set_equal_3d_axes(ax: plt.Axes, shape: Tuple[int, int, int]) -> None:
@@ -75,30 +143,26 @@ def save_case_figure(
         fontweight="bold",
     )
 
-    # 1. 3D voxel visualization (thresholded)
+    # 1. 3D shaded exterior voxel surface (thresholded)
     ax3d = fig.add_subplot(2, 2, 1, projection="3d")
     solid = density >= threshold
-    colors = np.empty(case.shape + (4,), dtype=np.float32)
-    colors[:] = [0.20, 0.55, 0.65, 0.92]  # teal for optimized design voxels
-    if np.any(case.frozen_mask):
-        colors[case.frozen_mask] = [0.88, 0.45, 0.18, 0.96]  # orange for frozen plate
-    ax3d.voxels(solid, facecolors=colors, edgecolor=(0.1, 0.1, 0.1, 0.25), linewidth=0.3)
+    _plot_shaded_voxels(ax3d, solid, case.frozen_mask)
     _set_equal_3d_axes(ax3d, case.shape)
     ax3d.set_xlabel("X")
     ax3d.set_ylabel("Y")
     ax3d.set_zlabel("Z")
-    elev, azim = (22, -55) if case.name == "cantilever" else (26, -45)
+    elev, azim = (20, -58) if case.name == "cantilever" else (24, -45)
     ax3d.view_init(elev=elev, azim=azim)
     title_3d = f"3D Solid Voxels (rho >= {threshold:.1f})"
     if np.any(case.frozen_mask):
         title_3d += "  [orange = frozen]"
     ax3d.set_title(title_3d, fontsize=10)
 
-    # 2. XZ mid-plane slice (y = nely // 2)
+    # 2. XZ cross-section slice (through leg plane for four_leg, mid-plane otherwise)
     ax_xz = fig.add_subplot(2, 2, 2)
-    iy_mid = nely // 2
+    iy_slice = max(1, nely // 8) if case.name == "four_leg" else nely // 2
     im_xz = ax_xz.imshow(
-        density[:, iy_mid, :].T,
+        density[:, iy_slice, :].T,
         origin="lower",
         cmap="viridis",
         vmin=0.0,
@@ -108,7 +172,7 @@ def save_case_figure(
     )
     ax_xz.set_xlabel("X (voxels)")
     ax_xz.set_ylabel("Z (voxels)")
-    ax_xz.set_title(f"XZ Slice at y = {iy_mid}", fontsize=10)
+    ax_xz.set_title(f"XZ Slice at y = {iy_slice}", fontsize=10)
     fig.colorbar(im_xz, ax=ax_xz, fraction=0.046, pad=0.04, label="Density")
 
     # 3. XY mid-height slice (z = nelz // 2)
@@ -199,9 +263,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--resolution",
-        choices=("coarse", "fine"),
+        choices=("coarse", "fine", "ultra"),
         default="coarse",
-        help="Grid preset: coarse (24x8x8 / 16x16x12) or fine (36x12x12 / 24x24x18).",
+        help="Grid preset: coarse, fine (1.5x), or ultra (60x20x20 / 32x32x24).",
     )
     parser.add_argument(
         "--tol",

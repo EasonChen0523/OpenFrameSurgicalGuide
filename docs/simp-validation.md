@@ -84,6 +84,24 @@ Key scaling observations:
 ![Fine-grid tripod support](simp_figures/tripod_fine.png)
 ![Fine-grid four-leg support](simp_figures/four_leg_fine.png)
 
+## Ultra-Resolution Study (~24k voxels, ~80k free DOFs)
+
+At higher resolution (`python scripts/run_simp_cases.py --resolution ultra --max-iter 45`) with lower volume fractions (`0.16–0.20`), finer structural features emerge — including Y-shaped branching capitals under the four-leg top plate, slender vaulted arches in the pyramid, and thin-walled 3D truss webs in the cantilever:
+
+| Case | Ultra Grid | Voxels (~Free DOFs) | Solver | Target (Final) VolFrac | Iterations | Initial Compliance | Final Compliance | Runtime |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| Cantilever Beam | `60x20x20` | 24,000 (~78k) | `cg_jacobi` | 0.20 (0.2000) | 45 | 754.7 | 36.22 | 380.76 s |
+| Pyramid Support | `32x32x24` | 24,576 (~80k) | `cg_jacobi` | 0.16 (0.1600) | 45 | 23.65 | 0.4177 | 64.80 s |
+| Tripod Support | `32x32x24` | 24,576 (~80k) | `cg_jacobi` | 0.16 (0.1600) | 45 | 20.06 | 0.2679 | 94.04 s |
+| Four-Leg Support | `32x32x24` | 24,576 (~80k) | `cg_jacobi` | 0.18 (0.1800) | 45 | 25.48 | 0.4827 | 113.94 s |
+
+### Ultra-Resolution Figures
+![Ultra-resolution normalized compliance history](simp_figures/compliance_history_ultra.png)
+![Ultra-resolution cantilever beam](simp_figures/cantilever_ultra.png)
+![Ultra-resolution pyramid support](simp_figures/pyramid_ultra.png)
+![Ultra-resolution tripod support](simp_figures/tripod_ultra.png)
+![Ultra-resolution four-leg support](simp_figures/four_leg_ultra.png)
+
 ## Known Limitations
 
 1. **Coarse voxel resolution & staircasing**: Regular Hex8 grids on coarse meshes produce stair-stepped surfaces; converting to a smooth printable surgical guide will require finer grids plus marching-cubes / SDF smoothing.
