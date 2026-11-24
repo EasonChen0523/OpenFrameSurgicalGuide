@@ -7,6 +7,16 @@ import time
 from scipy import ndimage
 from scipy.spatial import KDTree
 
+from SleeveAxialSupport import (
+    DEFAULT_BLEND_RADIUS,
+    DEFAULT_DRILL_CLEARANCE_MM,
+    DEFAULT_STRUT_ANGLE_DEG,
+    DEFAULT_SUPPORT_MODE,
+    VALID_SUPPORT_MODES,
+    apply_sleeve_axial_support,
+    validate_support_params,
+)
+
 DEFAULT_CLEARANCE_GAP = 0.12
 DEFAULT_WALL_THICKNESS = 3.0
 
@@ -357,8 +367,18 @@ class MacroBackboneSDFEngine:
         band_radius=2.3,
         loop_band_radius=2.1,
         smax_k=0.6,
+        support_mode=DEFAULT_SUPPORT_MODE,
+        strut_angle_deg=DEFAULT_STRUT_ANGLE_DEG,
+        support_blend_radius=DEFAULT_BLEND_RADIUS,
+        drill_clearance_mm=DEFAULT_DRILL_CLEARANCE_MM,
         return_volume=False,
     ):
+        validate_support_params(
+            support_mode=support_mode,
+            strut_angle_deg=strut_angle_deg,
+            blend_radius=support_blend_radius,
+            drill_clearance_mm=drill_clearance_mm,
+        )
         log("正在提取 AI 分牙點雲的真實骨架路徑與防穿透套筒表面連接點...")
         b_pts, l_pts, occ_loops, term_loops = self.extract_skeletons()
         
@@ -625,7 +645,31 @@ class MacroBackboneSDFEngine:
             
             global_sdf = self._smin_poly(global_sdf, sdf_body, k=0.8)
             global_sdf = np.maximum(global_sdf, -sdf_stepped_hole)
-            
+
+        support_info = None
+        if support_mode != "none":
+            log(
+                f"正在建構套筒軸向支撐 (support_mode={support_mode}, "
+                f"strut_angle={strut_angle_deg:.1f}°, blend={support_blend_radius:.2f} mm, "
+                f"drill_clearance={drill_clearance_mm:.2f} mm)..."
+            )
+            global_sdf, support_info = apply_sleeve_axial_support(
+                global_sdf,
+                origin=min_b,
+                spacing=spacing,
+                sites=sites,
+                global_spec=global_spec,
+                points=self.points,
+                labels=self.labels,
+                blockout_sdf=blockout_sdf,
+                scan_mesh=scan_mesh,
+                gap=gap,
+                support_mode=support_mode,
+                strut_angle_deg=strut_angle_deg,
+                blend_radius=support_blend_radius,
+                drill_clearance_mm=drill_clearance_mm,
+            )
+
         log("正在透過 Marching Cubes 萃取一體成型 SDF 等值面網格...")
         grid = pv.ImageData()
         grid.dimensions = np.array([nx, ny, nz])
@@ -647,6 +691,8 @@ class MacroBackboneSDFEngine:
                 "raw_lingual_spline": lingual_spline.points.astype(np.float32),
                 "gap": float(gap),
                 "wall_thickness": float(wall_thickness),
+                "support_mode": support_mode,
+                "support_info": support_info,
             }
         return contour
 def build_sdf_sleeve_grid(center, vector, spec, voxel_size=0.3, grid_range=15.0):
@@ -722,6 +768,10 @@ def main(
     blockout_npz=None,
     gap=DEFAULT_CLEARANCE_GAP,
     wall_thickness=DEFAULT_WALL_THICKNESS,
+    support_mode=DEFAULT_SUPPORT_MODE,
+    strut_angle_deg=DEFAULT_STRUT_ANGLE_DEG,
+    support_blend_radius=DEFAULT_BLEND_RADIUS,
+    drill_clearance_mm=DEFAULT_DRILL_CLEARANCE_MM,
     out_stl=None,
     no_show=False,
 ):
@@ -756,6 +806,10 @@ def main(
         blockout_npz=blockout_npz,
         gap=gap,
         wall_thickness=wall_thickness,
+        support_mode=support_mode,
+        strut_angle_deg=strut_angle_deg,
+        support_blend_radius=support_blend_radius,
+        drill_clearance_mm=drill_clearance_mm,
     )
 
     if out_stl:
@@ -793,6 +847,31 @@ if __name__ == "__main__":
     parser.add_argument("--blockout-npz", type=str, default=None, help="ScanUndercutBlockout.py 產出的倒凹填補 .npz（省略時自動計算）")
     parser.add_argument("--gap", type=float, default=DEFAULT_CLEARANCE_GAP, help="內表面間隙 c（毫米），預設 0.12")
     parser.add_argument("--wall-thickness", type=float, default=DEFAULT_WALL_THICKNESS, help="殼層壁厚 t_wall（毫米），預設 3.0")
+    parser.add_argument(
+        "--support-mode",
+        type=str,
+        choices=VALID_SUPPORT_MODES,
+        default=DEFAULT_SUPPORT_MODE,
+        help="套筒軸向支撐模式：none / ribs / struts（預設 none）",
+    )
+    parser.add_argument(
+        "--strut-angle-deg",
+        type=float,
+        default=DEFAULT_STRUT_ANGLE_DEG,
+        help="struts 模式斜撐傾角（度，30-45），預設 40",
+    )
+    parser.add_argument(
+        "--support-blend-radius",
+        type=float,
+        default=DEFAULT_BLEND_RADIUS,
+        help="支撐與導板平滑聯集半徑（毫米），預設 0.5",
+    )
+    parser.add_argument(
+        "--drill-clearance",
+        type=float,
+        default=DEFAULT_DRILL_CLEARANCE_MM,
+        help="套筒下方沿植體軸向之鑽針安全間隙（毫米），預設 2.0",
+    )
     parser.add_argument("--out-stl", type=str, default=None, help="另存導板網格 STL 路徑")
     parser.add_argument("--no-show", action="store_true", help="不開啟互動視窗")
     args = parser.parse_args()
@@ -804,6 +883,10 @@ if __name__ == "__main__":
         blockout_npz=args.blockout_npz,
         gap=args.gap,
         wall_thickness=args.wall_thickness,
+        support_mode=args.support_mode,
+        strut_angle_deg=args.strut_angle_deg,
+        support_blend_radius=args.support_blend_radius,
+        drill_clearance_mm=args.drill_clearance,
         out_stl=args.out_stl,
         no_show=args.no_show,
     )
