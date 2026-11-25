@@ -7,6 +7,7 @@ import time
 from scipy import ndimage
 from scipy.spatial import KDTree
 
+from PlanarOcclusalLoops import _resample_polyline, build_planar_occlusal_loops
 from SleeveAxialSupport import (
     DEFAULT_BLEND_RADIUS,
     DEFAULT_DRILL_CLEARANCE_MM,
@@ -371,6 +372,7 @@ class MacroBackboneSDFEngine:
         strut_angle_deg=DEFAULT_STRUT_ANGLE_DEG,
         support_blend_radius=DEFAULT_BLEND_RADIUS,
         drill_clearance_mm=DEFAULT_DRILL_CLEARANCE_MM,
+        planar_occlusal_loops=True,
         return_volume=False,
     ):
         validate_support_params(
@@ -387,12 +389,10 @@ class MacroBackboneSDFEngine:
         lingual_spline = pv.Spline(l_pts, n_points=1200)
         backbone_segments = [buccal_spline.points, lingual_spline.points]
         
-        # 2. 跨咬合面橫樑與末端迴路 (貼附牙弓) 與套筒三腳架連接臂分開收集
-        arch_loop_segments = []
-        for loop in occ_loops:
-            arch_loop_segments.append(pv.Spline(loop, n_points=250).points)
-        for t_loop in term_loops:
-            arch_loop_segments.append(pv.Spline(t_loop, n_points=250).points)
+        # 2. 跨咬合面橫樑與末端迴路 (貼附牙弓) 與套筒連接臂分開收集
+        occ_loop_segments = [pv.Spline(loop, n_points=250).points for loop in occ_loops]
+        term_loop_segments = [pv.Spline(t_loop, n_points=250).points for t_loop in term_loops]
+        arch_loop_segments = occ_loop_segments + term_loop_segments
 
         use_shell_band = (blockout_npz is not None) or (scan_mesh is not None)
         all_sleeve_centers = []
@@ -441,6 +441,7 @@ class MacroBackboneSDFEngine:
         shell_sdf = None
         buccal_pts_used = buccal_spline.points.astype(np.float32)
         lingual_pts_used = lingual_spline.points.astype(np.float32)
+        occlusal_loop_metadata = None
 
         if use_shell_band:
             log(f"正在建構倒凹填補等厚殼層帶 (c={gap:.2f} mm, t_wall={wall_thickness:.2f} mm) 與 D 形剖面平滑交集...")
@@ -471,17 +472,52 @@ class MacroBackboneSDFEngine:
             skeleton_band_sdf = distances_3d - np.float32(band_radius)
 
             if len(arch_loop_segments) > 0:
-                projected_loops = np.vstack(
-                    [
-                        _project_points_to_sdf_level(
-                            seg, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True, smooth_sigma=1.5
+                if planar_occlusal_loops:
+                    if insertion is not None:
+                        occ_axis = -np.asarray(insertion, dtype=np.float64)
+                    else:
+                        from ScanUndercutBlockout import estimate_insertion_direction
+
+                        occ_axis = -np.asarray(
+                            estimate_insertion_direction(
+                                self.points, self.labels, source_name=self.point_cloud_path
+                            ),
+                            dtype=np.float64,
                         )
-                        for seg in arch_loop_segments
+                    planar_loops, occlusal_loop_metadata = build_planar_occlusal_loops(
+                        self.points,
+                        self.labels,
+                        buccal_pts_used,
+                        lingual_pts_used,
+                        occ_axis=occ_axis,
+                        blockout_sdf=blockout_sdf,
+                        origin=min_b,
+                        spacing=spacing,
+                        target_level=target_level,
+                    )
+                    loop_chunks = [
+                        _resample_polyline(lp, n_out=250).astype(np.float32) for lp in planar_loops
                     ]
-                )
-                loop_dists, _ = KDTree(projected_loops).query(grid_pts, workers=-1)
-                loop_band_sdf = (loop_dists.astype(np.float32) - np.float32(loop_band_radius)).reshape((nx, ny, nz))
-                skeleton_band_sdf = self._smin_poly(skeleton_band_sdf, loop_band_sdf, k=0.6)
+                    for seg in term_loop_segments:
+                        loop_chunks.append(
+                            _project_points_to_sdf_level(
+                                seg, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True, smooth_sigma=1.5
+                            )
+                        )
+                    projected_loops = np.vstack(loop_chunks) if loop_chunks else np.empty((0, 3), dtype=np.float32)
+                else:
+                    projected_loops = np.vstack(
+                        [
+                            _project_points_to_sdf_level(
+                                seg, blockout_sdf, grad_xyz, min_b, spacing, target_level, is_curve=True, smooth_sigma=1.5
+                            )
+                            for seg in arch_loop_segments
+                        ]
+                    )
+                if len(projected_loops) > 0:
+                    loop_dists, _ = KDTree(projected_loops).query(grid_pts, workers=-1)
+                    loop_band_sdf = (loop_dists.astype(np.float32) - np.float32(loop_band_radius)).reshape((nx, ny, nz))
+                    skeleton_band_sdf = self._smin_poly(skeleton_band_sdf, loop_band_sdf, k=0.6)
 
             if scan_mesh is not None:
                 from ScanBlockoutHeightfield import _implicit_distances, _mesh_sign
@@ -560,7 +596,21 @@ class MacroBackboneSDFEngine:
             global_sdf = np.maximum(global_sdf, np.float32(gap) - blockout_sdf)
         else:
             # 原始無口掃模式：保持舊有圓管骨架與連接臂邏輯
-            strut_segments = list(arch_loop_segments)
+            if planar_occlusal_loops:
+                occ_axis = np.array([0.0, 0.0, -1.0 if self.is_upper else 1.0], dtype=np.float64)
+                planar_loops, occlusal_loop_metadata = build_planar_occlusal_loops(
+                    self.points,
+                    self.labels,
+                    buccal_spline.points,
+                    lingual_spline.points,
+                    occ_axis=occ_axis,
+                    blockout_sdf=None,
+                )
+                strut_segments = [
+                    _resample_polyline(lp, n_out=250).astype(np.float32) for lp in planar_loops
+                ] + list(term_loop_segments)
+            else:
+                strut_segments = list(arch_loop_segments)
             for site in sites:
                 pt = np.array(site["platform_center"], dtype=float)
                 vec = np.array(site["insertion_vector"], dtype=float)
@@ -702,6 +752,8 @@ class MacroBackboneSDFEngine:
                 "wall_thickness": float(wall_thickness),
                 "support_mode": support_mode,
                 "buccal_lingual_struts": "1+1" if support_mode != "none" else "2+1",
+                "planar_occlusal_loops": bool(planar_occlusal_loops),
+                "occlusal_loop_metadata": occlusal_loop_metadata,
                 "support_info": support_info,
             }
         return contour
@@ -782,6 +834,7 @@ def main(
     strut_angle_deg=DEFAULT_STRUT_ANGLE_DEG,
     support_blend_radius=DEFAULT_BLEND_RADIUS,
     drill_clearance_mm=DEFAULT_DRILL_CLEARANCE_MM,
+    planar_occlusal_loops=True,
     out_stl=None,
     no_show=False,
 ):
@@ -820,6 +873,7 @@ def main(
         strut_angle_deg=strut_angle_deg,
         support_blend_radius=support_blend_radius,
         drill_clearance_mm=drill_clearance_mm,
+        planar_occlusal_loops=planar_occlusal_loops,
     )
 
     if out_stl:
@@ -882,6 +936,11 @@ if __name__ == "__main__":
         default=DEFAULT_DRILL_CLEARANCE_MM,
         help="套筒下方沿植體軸向之鑽針安全間隙（毫米），預設 2.0",
     )
+    parser.add_argument(
+        "--legacy-occlusal-loops",
+        action="store_true",
+        help="停用垂直咬合面正交平面跨咬合環，改回舊版三特徵點自由 Spline",
+    )
     parser.add_argument("--out-stl", type=str, default=None, help="另存導板網格 STL 路徑")
     parser.add_argument("--no-show", action="store_true", help="不開啟互動視窗")
     args = parser.parse_args()
@@ -897,6 +956,7 @@ if __name__ == "__main__":
         strut_angle_deg=args.strut_angle_deg,
         support_blend_radius=args.support_blend_radius,
         drill_clearance_mm=args.drill_clearance,
+        planar_occlusal_loops=not args.legacy_occlusal_loops,
         out_stl=args.out_stl,
         no_show=args.no_show,
     )

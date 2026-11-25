@@ -23,6 +23,10 @@ All supports are unioned to the guide SDF using a polynomial smooth min (`blend_
 | `struts` (40°) | Site 1 | `1.078 mm` | `10.000 mm` | `0.0000 mm` | `[10, 13]` (2/2) | PASS |
 | `struts` (40°) | Site 2 | `2.283 mm` | `10.000 mm` | `0.0000 mm` | `[15, 13]` (2/2) | PASS |
 
+### Cross-Occlusal Loops — Legacy 3-Point Spline vs. Scheme A Planar Orthogonal Loops
+
+![Planar Occlusal Loops Comparison](sleeve_support/planar_occlusal_loops_comparison.png)
+
 ### Occlusal 3D View (Before vs. Ribs vs. Struts)
 
 ![Occlusal View Comparison](sleeve_support/occlusal_view_comparison.png)
