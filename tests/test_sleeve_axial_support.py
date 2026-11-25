@@ -293,6 +293,7 @@ def test_pipeline_support_mode_none_regression_and_clinical_checks():
     )
     np.testing.assert_array_equal(vol_default["guide_sdf"], vol_none["guide_sdf"])
     np.testing.assert_array_equal(mesh_default.points, mesh_none.points)
+    assert vol_none["buccal_lingual_struts"] == "2+1"
 
     for mode in ("ribs", "struts"):
         mesh_sup, vol_sup = engine.compute_backbone_sdf(
@@ -303,6 +304,7 @@ def test_pipeline_support_mode_none_regression_and_clinical_checks():
             support_mode=mode,
             return_volume=True,
         )
+        assert vol_sup["buccal_lingual_struts"] == "1+1"
         rep = evaluate_sleeve_supports(mesh_sup, vol_sup, scan_mesh=scan_mesh, drill_clearance_target_mm=2.0)
         assert rep["global_scan_intrusion"]["max_intrusion_mm"] == 0.0
         assert len(rep["sleeves"]) == len(cfg["implant_sites"])

@@ -519,11 +519,16 @@ class MacroBackboneSDFEngine:
 
                 b_idx = buccal_ref.find_closest_point(sleeve_actual_center)
                 l_idx = lingual_ref.find_closest_point(sleeve_actual_center)
-                b_indices = [
-                    max(0, b_idx - spread_offset),
-                    min(len(buccal_pts_used) - 1, b_idx + spread_offset),
-                ]
-                l_indices = [l_idx]
+                if support_mode != "none":
+                    # 啟用近遠心軸向支撐時，頰側與舌側改為 1+1 對稱單支架（四向十字結構）
+                    b_indices = [b_idx]
+                    l_indices = [l_idx]
+                else:
+                    b_indices = [
+                        max(0, b_idx - spread_offset),
+                        min(len(buccal_pts_used) - 1, b_idx + spread_offset),
+                    ]
+                    l_indices = [l_idx]
 
                 for idx in b_indices:
                     b_pt = buccal_pts_used[idx]
@@ -570,11 +575,15 @@ class MacroBackboneSDFEngine:
 
                 b_idx = buccal_spline.find_closest_point(sleeve_actual_center)
                 l_idx = lingual_spline.find_closest_point(sleeve_actual_center)
-                b_indices = [
-                    max(0, b_idx - spread_offset),
-                    min(len(buccal_spline.points) - 1, b_idx + spread_offset),
-                ]
-                l_indices = [l_idx]
+                if support_mode != "none":
+                    b_indices = [b_idx]
+                    l_indices = [l_idx]
+                else:
+                    b_indices = [
+                        max(0, b_idx - spread_offset),
+                        min(len(buccal_spline.points) - 1, b_idx + spread_offset),
+                    ]
+                    l_indices = [l_idx]
 
                 for idx in b_indices:
                     b_pt = buccal_spline.points[idx]
@@ -692,6 +701,7 @@ class MacroBackboneSDFEngine:
                 "gap": float(gap),
                 "wall_thickness": float(wall_thickness),
                 "support_mode": support_mode,
+                "buccal_lingual_struts": "1+1" if support_mode != "none" else "2+1",
                 "support_info": support_info,
             }
         return contour

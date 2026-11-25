@@ -8,9 +8,9 @@ This document summarizes the visual verification views for the Open Frame Surgic
 
 Each implant sleeve is supported against axial (occlusal-direction) drilling pressure via `SleeveAxialSupport.py`, selectable through `--support-mode`:
 
-- **`support_mode="none"`** (Before): Baseline guide with buccal/lingual tripod struts only; reproduces the previous output bit-for-bit.
-- **`support_mode="ribs"`** (Option A): Vertical ribs (`2.0 mm` thick × `5.0 mm` deep, spanning the `5.0 mm` sleeve height) running from the sleeve's lower outer wall sideways to occlusal rest pads on the mesial and distal neighboring teeth.
-- **`support_mode="struts"`** (Option B): Inclined arch struts (`strut_angle_deg = 40°`, configurable 30–45°) running from the sleeve's lower outer wall over the proximal marginal ridges to occlusal rest pads on the neighboring teeth.
+- **`support_mode="none"`** (Before): Baseline guide with legacy asymmetric 2-buccal + 1-lingual tripod struts only; reproduces the previous output bit-for-bit.
+- **`support_mode="ribs"`** (Option A): Symmetric 1-buccal + 1-lingual backbone struts paired with mesial/distal vertical ribs (`2.0 mm` thick × `5.0 mm` deep, spanning the `5.0 mm` sleeve height) running from the sleeve's lower outer wall sideways to occlusal rest pads on the neighboring teeth.
+- **`support_mode="struts"`** (Option B): Symmetric 1-buccal + 1-lingual backbone struts paired with mesial/distal inclined arch struts (`strut_angle_deg = 40°`, configurable 30–45°) running from the sleeve's lower outer wall over the proximal marginal ridges to occlusal rest pads on the neighboring teeth.
 
 All supports are unioned to the guide SDF using a polynomial smooth min (`blend_radius = 0.5 mm`), clipped to the blocked-out scan with `gap = 0.12 mm` (zero scan intrusion), and kept clear of the `2.0 mm` drill-path cylinder below each sleeve opening.
 
