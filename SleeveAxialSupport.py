@@ -129,11 +129,20 @@ def find_neighboring_occlusal_anchors(
     points: np.ndarray,
     labels: np.ndarray,
     max_neighbor_dist_mm: float = 18.0,
+    arch_tangent: np.ndarray | None = None,
+    occlusal_loop_metadata: list[dict] | None = None,
+    blockout_sdf: np.ndarray | None = None,
+    origin: np.ndarray | None = None,
+    spacing: np.ndarray | None = None,
 ) -> list[dict]:
-    """Identify the mesial and distal neighboring teeth and their occlusal rest anchors.
+    """Identify mesial/distal neighboring teeth and align their rest anchors to a single arch-tangent plane.
 
-    ``sleeve_axis`` points from the implant platform toward the occlusal plane
-    (consistent with ``insertion_vector`` in both upper and lower arches).
+    All anchors for a sleeve lie strictly in one vertical mesial-distal plane
+    ``Q_sleeve`` containing ``sleeve_center``, ``sleeve_axis``, and the smooth
+    arch tangent ``u_arch`` (or the collinear neighbor axis when no arch tangent
+    is supplied). When ``occlusal_loop_metadata`` is provided, each anchor is
+    placed at the exact intersection of ``Q_sleeve`` with the neighboring tooth's
+    planar cross-occlusal loop plane so the rib/strut forms a clean T-junction.
     """
     pts = np.asarray(points, dtype=np.float64)
     labs = np.asarray(labels, dtype=np.float64)
@@ -153,29 +162,17 @@ def find_neighboring_occlusal_anchors(
         if dist_xy <= 2.0 or dist_xy > float(max_neighbor_dist_mm):
             continue
 
-        # Occlusal region: top 15% of points along +sleeve_axis (toward occlusal plane).
+        # Fallback occlusal surface reference from the top 15% of points along +vec.
         proj = tooth_pts @ vec
         occ_thresh = float(np.percentile(proj, 85.0))
         occ_pts = tooth_pts[proj >= occ_thresh]
-        occ_mean = np.mean(occ_pts, axis=0)
-        # Snap anchor to the nearest actual occlusal surface point on this tooth.
-        nearest_idx = int(np.argmin(np.linalg.norm(occ_pts - occ_mean, axis=1)))
-        occ_anchor = occ_pts[nearest_idx].copy()
-
-        d_occ = occ_anchor - sc
-        u_raw = d_occ - np.dot(d_occ, vec) * vec
-        u_norm = float(np.linalg.norm(u_raw))
-        if u_norm < 2.0:
-            continue
-        u_dir = u_raw / u_norm
+        occ_h_fallback = float(np.median((occ_pts - sc) @ vec))
 
         candidates.append(
             {
                 "label": lab,
                 "tooth_center": tooth_center,
-                "occlusal_anchor": occ_anchor,
-                "horizontal_dist": u_norm,
-                "u_dir": u_dir,
+                "occ_h_fallback": occ_h_fallback,
                 "center_u_dir": d_perp / dist_xy,
                 "center_dist": dist_xy,
             }
@@ -193,6 +190,66 @@ def find_neighboring_occlusal_anchors(
         if float(np.dot(cand["center_u_dir"], u0)) < -0.3:
             selected.append(cand)
             break
+
+    # Determine the single collinear mesial-distal axis u_arch (perpendicular to vec)
+    # defining the sleeve's vertical support plane Q_sleeve.
+    u_arch = None
+    if arch_tangent is not None:
+        t_raw = np.asarray(arch_tangent, dtype=np.float64)
+        t_perp = t_raw - float(np.dot(t_raw, vec)) * vec
+        if float(np.linalg.norm(t_perp)) > 1e-6:
+            u_arch = _normalize(t_perp)
+    if u_arch is None:
+        if len(selected) >= 2:
+            d12 = selected[0]["tooth_center"] - selected[1]["tooth_center"]
+            d12_perp = d12 - float(np.dot(d12, vec)) * vec
+            u_arch = _normalize(d12_perp) if float(np.linalg.norm(d12_perp)) > 1e-6 else selected[0]["center_u_dir"]
+        else:
+            u_arch = selected[0]["center_u_dir"]
+
+    loop_meta_by_label = {int(m["tooth_label"]): m for m in (occlusal_loop_metadata or [])}
+    orig = np.asarray(origin, dtype=np.float64) if origin is not None else None
+    step = np.asarray(spacing, dtype=np.float64) if spacing is not None else None
+
+    for cand in selected:
+        sign = 1.0 if float(np.dot(cand["center_u_dir"], u_arch)) >= 0.0 else -1.0
+        u_dir = sign * u_arch
+
+        # Place anchor on the neighboring tooth's planar cross-occlusal loop plane P_T if available.
+        u_proj_center = float(np.dot(cand["tooth_center"] - sc, u_dir))
+        u_pad = max(3.0, u_proj_center)
+        meta = loop_meta_by_label.get(int(cand["label"]))
+        if meta is not None:
+            p_orig = np.asarray(meta["plane_origin"], dtype=np.float64)
+            p_norm = np.asarray(meta["plane_normal"], dtype=np.float64)
+            denom = float(np.dot(u_dir, p_norm))
+            if abs(denom) > 0.25:
+                u_hit = float(np.dot(p_orig - sc, p_norm)) / denom
+                u_lo = max(3.0, u_proj_center - 2.5)
+                u_hi = u_proj_center + 2.5
+                if u_lo <= u_hit <= u_hi:
+                    u_pad = u_hit
+
+        # Sample the exact blocked-out occlusal surface height along +vec at (u_pad, w = 0).
+        h_occ = cand["occ_h_fallback"]
+        if blockout_sdf is not None and orig is not None and step is not None:
+            h_grid = np.linspace(-4.0, max(12.0, h_occ + 4.0), 129)
+            col_pts = sc[None, :] + u_pad * u_dir[None, :] + h_grid[:, None] * vec[None, :]
+            idx = ((col_pts - orig) / step).T
+            b_vals = ndimage.map_coordinates(blockout_sdf, idx, order=1, mode="nearest")
+            inside = np.where(b_vals <= 0.0)[0]
+            if len(inside) > 0:
+                k = int(inside[-1])
+                if k < len(h_grid) - 1 and b_vals[k] <= 0.0 < b_vals[k + 1]:
+                    denom_b = float(b_vals[k + 1] - b_vals[k])
+                    t = -float(b_vals[k]) / denom_b if abs(denom_b) > 1e-8 else 0.0
+                    h_occ = float(h_grid[k] + t * (h_grid[k + 1] - h_grid[k]))
+                else:
+                    h_occ = float(h_grid[k])
+
+        cand["occlusal_anchor"] = sc + u_pad * u_dir + h_occ * vec
+        cand["horizontal_dist"] = float(u_pad)
+        cand["u_dir"] = u_dir
 
     return selected
 
@@ -587,6 +644,9 @@ def apply_sleeve_axial_support(
     strut_radius_mm: float = DEFAULT_STRUT_RADIUS_MM,
     pad_radius_mm: float = DEFAULT_PAD_RADIUS_MM,
     pad_thickness_mm: float = DEFAULT_PAD_THICKNESS_MM,
+    buccal_spline: np.ndarray | None = None,
+    lingual_spline: np.ndarray | None = None,
+    occlusal_loop_metadata: list[dict] | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Add axial support structures under each sleeve to ``guide_sdf``.
 
@@ -618,12 +678,29 @@ def apply_sleeve_axial_support(
     sleeve_records = []
     site_geoms = [_site_geometry(site, global_spec) for site in sites]
 
+    arch_centerline = None
+    arch_tangents = None
+    if buccal_spline is not None and lingual_spline is not None:
+        from PlanarOcclusalLoops import _compute_smooth_arch_centerline
+
+        arch_centerline, arch_tangents = _compute_smooth_arch_centerline(buccal_spline, lingual_spline)
+
     for idx, geom in enumerate(site_geoms):
+        arch_tang = None
+        if arch_centerline is not None and arch_tangents is not None:
+            c_idx = int(np.argmin(np.linalg.norm(arch_centerline - geom["sleeve_center"], axis=1)))
+            arch_tang = arch_tangents[c_idx]
+
         anchors = find_neighboring_occlusal_anchors(
             geom["sleeve_center"],
             geom["axis"],
             points,
             labels,
+            arch_tangent=arch_tang,
+            occlusal_loop_metadata=occlusal_loop_metadata,
+            blockout_sdf=blockout_sdf,
+            origin=orig,
+            spacing=step,
         )
         record = {
             "site_index": idx,

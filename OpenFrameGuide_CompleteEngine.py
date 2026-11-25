@@ -727,6 +727,9 @@ class MacroBackboneSDFEngine:
                 strut_angle_deg=strut_angle_deg,
                 blend_radius=support_blend_radius,
                 drill_clearance_mm=drill_clearance_mm,
+                buccal_spline=buccal_pts_used,
+                lingual_spline=lingual_pts_used,
+                occlusal_loop_metadata=occlusal_loop_metadata,
             )
 
         log("正在透過 Marching Cubes 萃取一體成型 SDF 等值面網格...")

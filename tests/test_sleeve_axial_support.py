@@ -214,10 +214,14 @@ def test_axial_support_clearance_intrusion_and_connectivity(support_mode):
     assert len(thicknesses) == 2
     assert min(thicknesses) >= 1.7
 
-    # 4. Sleeve is topologically connected to both mesial & distal occlusal rest pads.
+    # 4. Sleeve is topologically connected to both mesial & distal occlusal rest pads,
+    #    and the two mesial/distal support directions are strictly collinear (coplanar).
     conn = check_rest_pad_connectivity(out_sdf, scene["origin"], scene["spacing"], rec)
     assert conn["connected"] is True
     assert len(conn["connected_pads"]) == 2
+    u0 = rec["members"][0]["u_dir"]
+    u1 = rec["members"][1]["u_dir"]
+    assert float(np.dot(u0, u1)) == pytest.approx(-1.0, abs=1e-6)
 
 
 def test_strut_angle_parameter_changes_arch_geometry():

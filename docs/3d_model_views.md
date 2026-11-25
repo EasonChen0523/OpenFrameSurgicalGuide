@@ -18,10 +18,10 @@ All supports are unioned to the guide SDF using a polynomial smooth min (`blend_
 
 | Support Mode | Site | Min Support Thickness | Drill-Path Clearance (target ≥ 2.0 mm) | Max Scan Intrusion (target 0) | Connected Rest Pads | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `ribs` | Site 1 | `1.867 mm` | `10.000 mm` | `0.0000 mm` | `[10, 13]` (2/2) | PASS |
-| `ribs` | Site 2 | `2.000 mm` | `10.000 mm` | `0.0000 mm` | `[15, 13]` (2/2) | PASS |
-| `struts` (40°) | Site 1 | `1.078 mm` | `10.000 mm` | `0.0000 mm` | `[10, 13]` (2/2) | PASS |
-| `struts` (40°) | Site 2 | `2.283 mm` | `10.000 mm` | `0.0000 mm` | `[15, 13]` (2/2) | PASS |
+| `ribs` | Site 1 | `1.668 mm` | `10.000 mm` | `0.0000 mm` | `[10, 13]` (2/2) | PASS |
+| `ribs` | Site 2 | `1.773 mm` | `10.000 mm` | `0.0000 mm` | `[15, 13]` (2/2) | PASS |
+| `struts` (40°) | Site 1 | `1.261 mm` | `10.000 mm` | `0.0000 mm` | `[10, 13]` (2/2) | PASS |
+| `struts` (40°) | Site 2 | `2.280 mm` | `10.000 mm` | `0.0000 mm` | `[15, 13]` (2/2) | PASS |
 
 ### Cross-Occlusal Loops — Legacy 3-Point Spline vs. Scheme A Planar Orthogonal Loops
 
