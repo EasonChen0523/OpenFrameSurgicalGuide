@@ -1,5 +1,28 @@
-# Python bytecode & test caches
+# Python bytecode and test caches
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+
+# Block-out volumes and meshes from ScanUndercutBlockout.py.
+# The default names are <scan-stem>_blockout.npz and an optional --out-stl.
+*_blockout.npz
+*_blockout.stl
+
+# Comparison renders written by ScanUndercutBlockout.py --views
+blockout_side.png
+blockout_along_insertion.png
+blockout_cross_section.png
+
+# Spline cache exported by MacroBackbone_SleeveIntegrated.py --export
+data/arch_backbone_splines.npz
+
+# Guide meshes written by the pipeline scripts.
+# Scan fixtures stay tracked: data/upper_mod.stl and data/lower_mod.stl.
+ClinicalSurgicalGuide_Output*.stl
+/surgical_guide_output.stl
+/full_arch_sdf_guide*.stl
+data/*_surgical_guide.stl
+
+# Example path from OpenFrameGuide_CompleteEngine.py --out-stl guide.stl
+/guide.stl
